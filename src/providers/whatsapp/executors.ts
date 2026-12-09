@@ -8,7 +8,7 @@ import type { WhatsAppActionContext } from "./runtime.ts";
 
 import { optionalString } from "../../core/cast.ts";
 import { defineProviderExecutors, defineProviderProxy, requireApiKeyCredential } from "../provider-runtime.ts";
-import { downloadWhatsAppAudio } from "./audio.ts";
+import { downloadWhatsAppAudio, downloadWhatsAppMedia } from "./audio.ts";
 import {
   validateWhatsAppCredential,
   whatsappActionHandlers,
@@ -47,3 +47,4 @@ export const credentialValidators: CredentialValidators = {
 };
 
 export const audioDownloader: ProviderProxyExecutor = downloadWhatsAppAudio;
+export const mediaDownloader: ProviderProxyExecutor = downloadWhatsAppMedia;

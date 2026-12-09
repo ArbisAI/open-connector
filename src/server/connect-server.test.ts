@@ -4494,6 +4494,45 @@ function createRunLog(id: string, startedAt: string): RunLog {
   };
 }
 
+it("serves a WhatsApp photo or PDF on the file route, and only those kinds", async () => {
+  const service: ProviderDefinition = { ...apiKeyProvider, service: "whatsapp", displayName: "WhatsApp" };
+  const { downloadWhatsAppMedia } = await import("../providers/whatsapp/audio.ts");
+  const app = createTestServer([service], {
+    auth: { adminToken: "admin", runtimeToken: "runtime" },
+    providerLoader: new ProviderLoader({
+      whatsapp: async () => ({ executors: {}, mediaDownloader: downloadWhatsAppMedia }),
+    }),
+  }).createApp();
+  const configured = await app.request("/api/connections/whatsapp", {
+    method: "PUT",
+    headers: { Authorization: "Bearer admin", "Content-Type": "application/json" },
+    body: JSON.stringify({ authType: "api_key", values: { apiKey: "secret" } }),
+  });
+  const connection = (await configured.json()) as { id: string };
+  const post = (body: object) =>
+    app.request("/v1/media/whatsapp/file", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer runtime",
+        "Content-Type": "application/json",
+        "x-oo-connector-app-id": connection.id,
+      },
+      body: JSON.stringify(body),
+    });
+  expect((await post({ media_id: "123", phone_number_id: "456", kind: "video" })).status).toBe(400);
+  const fetcher = vi
+    .spyOn(providerRuntime, "providerFetch")
+    .mockResolvedValueOnce(
+      Response.json({ url: "https://lookaside.fbsbx.com/doc", mime_type: "application/pdf", file_size: 3 }),
+    )
+    .mockResolvedValueOnce(new Response(new Uint8Array([4, 5, 6])));
+  const response = await post({ media_id: "123", phone_number_id: "456", kind: "document" });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Content-Type")).toBe("application/pdf");
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5, 6]));
+  fetcher.mockRestore();
+});
+
 it("authenticates the audio route and returns raw bytes without writing a run log", async () => {
   const runs = new MemoryRunLogStore();
   const service: ProviderDefinition = { ...apiKeyProvider, service: "whatsapp", displayName: "WhatsApp" };

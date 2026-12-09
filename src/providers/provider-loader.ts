@@ -12,6 +12,8 @@ export interface ExecutorModule {
   oauth?: ProviderOAuthRuntime;
   proxy?: ProviderProxyExecutor;
   audioDownloader?: ProviderProxyExecutor;
+  /** Binary route only: a WhatsApp photo or PDF (`kind` in the query). */
+  mediaDownloader?: ProviderProxyExecutor;
 }
 
 export interface ExecutorModules {
@@ -43,6 +45,7 @@ export interface IProviderLoader {
 
   /** Load audio download support only from providers included in this runtime. */
   loadAudioDownloader?(service: string): Promise<ProviderProxyExecutor | undefined>;
+  loadMediaDownloader?(service: string): Promise<ProviderProxyExecutor | undefined>;
 
   /** Load a provider credential validator only when a connection is created. */
   loadCredentialValidators(service: string): Promise<CredentialValidators | undefined>;
@@ -91,6 +94,11 @@ export class ProviderLoader implements IProviderLoader {
   async loadAudioDownloader(service: string): Promise<ProviderProxyExecutor | undefined> {
     const load = this.executorModules[service];
     return load ? (await load()).audioDownloader : undefined;
+  }
+
+  async loadMediaDownloader(service: string): Promise<ProviderProxyExecutor | undefined> {
+    const load = this.executorModules[service];
+    return load ? (await load()).mediaDownloader : undefined;
   }
 
   async loadCredentialValidators(service: string): Promise<CredentialValidators | undefined> {

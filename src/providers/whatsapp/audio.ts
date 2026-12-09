@@ -12,10 +12,50 @@ import {
 } from "../provider-runtime.ts";
 import { whatsappGraphApiBaseUrl, whatsappGraphApiVersion } from "./runtime.ts";
 
-const maxBytes = 10 * 1024 * 1024;
+/** What one binary route may fetch from WhatsApp: its media types and largest size. */
+export interface WhatsAppMediaRules {
+  label: string;
+  mimeTypes: RegExp;
+  maxBytes: number;
+}
+
+export const whatsappAudioRules: WhatsAppMediaRules = {
+  label: "WhatsApp audio",
+  mimeTypes: /^(audio\/(ogg|webm|mpeg|mp4|aac|amr|wav|flac)|application\/ogg)$/,
+  maxBytes: 10 * 1024 * 1024,
+};
+
+/** Photos and PDFs a customer sends, within the sizes the chat app accepts. */
+export const whatsappMediaRules: Record<"image" | "document", WhatsAppMediaRules> = {
+  image: { label: "WhatsApp image", mimeTypes: /^image\/(jpeg|png|webp)$/, maxBytes: 5 * 1024 * 1024 },
+  document: { label: "WhatsApp document", mimeTypes: /^application\/pdf$/, maxBytes: 10 * 1024 * 1024 },
+};
 
 /** Used only by the binary HTTP route, never by JSON actions or the public proxy. */
-export const downloadWhatsAppAudio: ProviderProxyExecutor = async (input, context) => {
+export const downloadWhatsAppAudio: ProviderProxyExecutor = (input, context) =>
+  downloadWhatsAppFile(input, context, whatsappAudioRules);
+
+/** A photo (`kind=image`) or PDF (`kind=document`); any other kind is refused. */
+export const downloadWhatsAppMedia: ProviderProxyExecutor = (input, context) => {
+  const kind = optionalString(input.query?.kind);
+  const rules = kind === "image" || kind === "document" ? whatsappMediaRules[kind] : undefined;
+  if (!rules) {
+    return Promise.resolve(
+      toProviderProxyError(
+        new ProviderRequestError(400, "Only WhatsApp images and PDF documents are supported."),
+        "WhatsApp media download failed.",
+      ),
+    );
+  }
+  return downloadWhatsAppFile(input, context, rules);
+};
+
+async function downloadWhatsAppFile(
+  input: Parameters<ProviderProxyExecutor>[0],
+  context: Parameters<ProviderProxyExecutor>[1],
+  rules: WhatsAppMediaRules,
+): ReturnType<ProviderProxyExecutor> {
+  const { label, maxBytes } = rules;
   try {
     const mediaId = input.endpoint.slice(1);
     const phoneNumberId = optionalString(input.query?.phone_number_id);
@@ -25,7 +65,7 @@ export const downloadWhatsAppAudio: ProviderProxyExecutor = async (input, contex
     const credential = await requireApiKeyCredential(context, "whatsapp");
     const headers = { Authorization: `Bearer ${credential.apiKey}` };
     return await runProviderRequest(
-      { label: "WhatsApp audio", signal: context.signal, timeoutMs: 15000 },
+      { label, signal: context.signal, timeoutMs: 15000 },
       async (signal) => {
         const metadataResponse = await providerFetch(
           `${whatsappGraphApiBaseUrl}/${whatsappGraphApiVersion}/${mediaId}?phone_number_id=${phoneNumberId}`,
@@ -48,11 +88,11 @@ export const downloadWhatsAppAudio: ProviderProxyExecutor = async (input, contex
         );
         const url = new URL(optionalString(metadata?.url) ?? "invalid");
         const mimeType = optionalString(metadata?.mime_type)?.split(";")[0]?.toLowerCase();
-        if (!mimeType || !/^(audio\/(ogg|webm|mpeg|mp4|aac|amr|wav|flac)|application\/ogg)$/.test(mimeType)) {
-          throw new ProviderRequestError(400, "WhatsApp media is not supported audio.");
+        if (!mimeType || !rules.mimeTypes.test(mimeType)) {
+          throw new ProviderRequestError(400, `${label} is not a supported type.`);
         }
         if (typeof metadata?.file_size !== "number" || metadata.file_size <= 0 || metadata.file_size > maxBytes) {
-          throw new ProviderRequestError(413, "WhatsApp audio exceeds the size limit.");
+          throw new ProviderRequestError(413, `${label} exceeds the size limit.`);
         }
         // A provider URL is still untrusted. Limit credential destinations and let providerFetch
         // enforce public DNS addresses. Redirects cannot forward this bearer credential elsewhere.
@@ -70,26 +110,26 @@ export const downloadWhatsAppAudio: ProviderProxyExecutor = async (input, contex
         const response = await providerFetch(url, { headers, signal, redirect: "manual" });
         if (!response.ok) {
           await response.body?.cancel();
-          throw new ProviderRequestError(response.status, "WhatsApp audio download failed.");
+          throw new ProviderRequestError(response.status, `${label} download failed.`);
         }
         const bytes = await readBoundedResponseBytes(response, {
           maxBytes,
           signal,
-          fieldName: "WhatsApp audio",
-          createError: () => new ProviderRequestError(413, "WhatsApp audio exceeds the size limit."),
+          fieldName: label,
+          createError: () => new ProviderRequestError(413, `${label} exceeds the size limit.`),
         });
-        if (!bytes.length) throw new ProviderRequestError(400, "WhatsApp audio is empty.");
+        if (!bytes.length) throw new ProviderRequestError(400, `${label} is empty.`);
         return { ok: true as const, response: { status: 200, headers: { "content-type": mimeType }, data: bytes } };
       },
     );
   } catch (error) {
-    // Do not expose URLs, credentials, provider bodies, or audio in error details.
+    // Do not expose URLs, credentials, provider bodies, or file contents in error details.
     return toProviderProxyError(
       new ProviderRequestError(
         error instanceof ProviderRequestError ? error.status : 502,
-        "WhatsApp audio download failed.",
+        `${label} download failed.`,
       ),
-      "WhatsApp audio download failed.",
+      `${label} download failed.`,
     );
   }
-};
+}

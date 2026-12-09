@@ -273,6 +273,7 @@ export class ConnectServer {
       this.listRuntimeAppsByService(context, context.req.param("service")),
     );
     app.post("/v1/media/whatsapp/audio", (context) => this.downloadRuntimeWhatsAppAudio(context));
+    app.post("/v1/media/whatsapp/file", (context) => this.downloadRuntimeWhatsAppAudio(context, "file"));
     app.post("/v1/proxy/:service", (context) => this.createRuntimeProxyRequest(context, context.req.param("service")));
 
     app.get("/openapi.json", async (context) => {
@@ -1032,12 +1033,13 @@ export class ConnectServer {
     }
   }
 
-  private async downloadRuntimeWhatsAppAudio(context: Context): Promise<Response> {
+  /** A voice note (`audio`), or a photo or PDF (`file`, with `kind` image or document). */
+  private async downloadRuntimeWhatsAppAudio(context: Context, route: "audio" | "file" = "audio"): Promise<Response> {
     if (this.activeAudioRequests >= 4)
       return writeRuntimeFailure(context, {
         status: 429,
         errorCode: "rate_limited",
-        message: "Audio downloads are busy. Try again shortly.",
+        message: "Media downloads are busy. Try again shortly.",
       });
     this.activeAudioRequests++;
     try {
@@ -1058,16 +1060,30 @@ export class ConnectServer {
           message: "A media ID and receiving phone number ID are required.",
         });
       }
-      const downloadWhatsAppAudio = await this.options.providerLoader.loadAudioDownloader?.("whatsapp");
+      const kind = route === "file" ? optionalString(body.kind) : undefined;
+      if (route === "file" && kind !== "image" && kind !== "document")
+        return writeRuntimeFailure(context, {
+          status: 400,
+          errorCode: "invalid_input",
+          message: "kind must be image or document.",
+        });
+      const downloadWhatsAppAudio =
+        route === "file"
+          ? await this.options.providerLoader.loadMediaDownloader?.("whatsapp")
+          : await this.options.providerLoader.loadAudioDownloader?.("whatsapp");
       if (!downloadWhatsAppAudio)
         return writeRuntimeFailure(context, {
           status: 501,
           errorCode: "proxy_not_supported",
-          message: "WhatsApp audio downloads are not available in this runtime.",
+          message: "WhatsApp media downloads are not available in this runtime.",
         });
       const result = await this.proxyRunner.run({
         service: "whatsapp",
-        input: { method: "GET", endpoint: `/${mediaId}`, query: { phone_number_id: phoneNumberId } },
+        input: {
+          method: "GET",
+          endpoint: `/${mediaId}`,
+          query: { phone_number_id: phoneNumberId, ...(kind ? { kind } : {}) },
+        },
         connectionId,
         policy: await this.getPolicySnapshot(context),
         signal: context.req.raw.signal,
@@ -1078,7 +1094,7 @@ export class ConnectServer {
         return writeRuntimeFailure(context, {
           status: 502,
           errorCode: "provider_error",
-          message: "Invalid audio response.",
+          message: "Invalid media response.",
         });
       }
       return writeRuntimeAudio(
