@@ -353,6 +353,9 @@ async function executeCreatePaymentLink(input: Record<string, unknown>, context:
         line_items: [{ price: priceId, quantity: 1 }],
         restrictions: { completed_sessions: { limit: 1 } },
         metadata,
+        // Stripe copies this onto the PaymentIntent and its charge, so the payment itself
+        // carries the tag, not only the link it was paid through.
+        payment_intent_data: { metadata },
       },
     }),
     "stripe payment link response",
