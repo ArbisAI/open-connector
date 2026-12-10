@@ -1088,6 +1088,8 @@ export class ConnectServer {
         policy: await this.getPolicySnapshot(context),
         signal: context.req.raw.signal,
         localExecutor: downloadWhatsAppAudio,
+        // Reading one media file by ID is what get_media_info grants; no open WhatsApp proxy needed.
+        authorizeAs: this.options.catalog.actionsById.get("whatsapp.get_media_info"),
       });
       if (!result.ok) return writeRuntimeFailure(context, result);
       if (!(result.response.data instanceof Uint8Array)) {

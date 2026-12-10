@@ -3970,7 +3970,7 @@ function createTestServer(providers: ProviderDefinition[], options: CreateTestSe
   const requestDatabase = new SqliteRuntimeDatabase(":memory:");
   requestDatabases.push(requestDatabase);
   const catalog = createCatalogStore(providers, {
-    executableActionIds: ["example.echo"],
+    executableActionIds: ["example.echo", "whatsapp.get_media_info"],
   });
   const providerLoader: IProviderLoader = options.providerLoader ?? new EmptyProviderLoader();
   const idempotency = options.idempotency ?? new MemoryIdempotencyStore();
@@ -4530,6 +4530,69 @@ it("serves a WhatsApp photo or PDF on the file route, and only those kinds", asy
   expect(response.status).toBe(200);
   expect(response.headers.get("Content-Type")).toBe("application/pdf");
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5, 6]));
+  fetcher.mockRestore();
+});
+
+it("authorizes the media routes with get_media_info, not an open WhatsApp proxy grant", async () => {
+  const service: ProviderDefinition = {
+    ...apiKeyProvider,
+    service: "whatsapp",
+    displayName: "WhatsApp",
+    actions: [{ ...echoAction, id: "whatsapp.get_media_info", service: "whatsapp", name: "get_media_info" }],
+  };
+  const { downloadWhatsAppMedia } = await import("../providers/whatsapp/audio.ts");
+  const runtimeTokens = new RuntimeTokenService(new MemoryRuntimeTokenStore());
+  const app = createTestServer([service], {
+    runtimeTokens,
+    providerLoader: new ProviderLoader({
+      whatsapp: async () => ({
+        executors: { "whatsapp.get_media_info": async () => ({ ok: true as const, output: {} }) },
+        mediaDownloader: downloadWhatsAppMedia,
+      }),
+    }),
+  }).createApp();
+  const configured = await app.request("/api/connections/whatsapp", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ authType: "api_key", values: { apiKey: "secret" } }),
+  });
+  const connection = (await configured.json()) as { id: string };
+  const token = async (blockedActions: string[]) => {
+    const created = await app.request("/api/runtime-tokens", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Nexo", allowedActions: ["*"], blockedActions, allowedProxies: [] }),
+    });
+    return ((await created.json()) as { token: string }).token;
+  };
+  const post = (bearer: string) =>
+    app.request("/v1/media/whatsapp/file", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${bearer}`,
+        "content-type": "application/json",
+        "x-oo-connector-app-id": connection.id,
+      },
+      body: JSON.stringify({ media_id: "123", phone_number_id: "456", kind: "image" }),
+    });
+  const fetcher = vi
+    .spyOn(providerRuntime, "providerFetch")
+    .mockResolvedValueOnce(
+      Response.json({ url: "https://lookaside.fbsbx.com/photo", mime_type: "image/jpeg", file_size: 3 }),
+    )
+    .mockResolvedValueOnce(new Response(new Uint8Array([7, 8, 9])));
+  const allowed = await post(await token([]));
+  expect(allowed.status).toBe(200);
+  expect(new Uint8Array(await allowed.arrayBuffer())).toEqual(new Uint8Array([7, 8, 9]));
+  const blocked = await post(await token(["whatsapp.get_media_info"]));
+  expect(blocked.status).toBe(403);
+  // The open proxy stays closed to the same token.
+  const proxy = await app.request("/v1/proxy/whatsapp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${await token([])}`, "content-type": "application/json" },
+    body: JSON.stringify({ endpoint: "/123", method: "GET" }),
+  });
+  expect(proxy.status).toBe(403);
   fetcher.mockRestore();
 });
 

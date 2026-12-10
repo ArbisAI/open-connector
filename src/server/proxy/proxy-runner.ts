@@ -2,7 +2,13 @@ import type { CatalogStore } from "../../catalog-store.ts";
 import type { ConnectionService } from "../../connection-service.ts";
 import type { ActionPolicySnapshot } from "../../core/action-policy.ts";
 import type { ProviderHttpDispatchOptions } from "../../core/provider-http-dispatch.ts";
-import type { RuntimeLogger, ProxyRequestInput, ProxyResponse, ProviderProxyExecutor } from "../../core/types.ts";
+import type {
+  ActionDefinition,
+  RuntimeLogger,
+  ProxyRequestInput,
+  ProxyResponse,
+  ProviderProxyExecutor,
+} from "../../core/types.ts";
 import type { IProviderLoader } from "../../providers/provider-loader.ts";
 import type { SaasExecutionService } from "../../saas/saas-execution-service.ts";
 
@@ -32,6 +38,11 @@ export interface ProxyRunnerOptions {
 export interface RunProxyInput {
   /** Server-owned binary handler. Never accepted from the HTTP request body or sent to SaaS. */
   localExecutor?: ProviderProxyExecutor;
+  /**
+   * Server-owned routes with a `localExecutor` only: authorize with this Action's policy instead of
+   * the provider proxy grant, so a narrow route does not need open proxy access to the provider.
+   */
+  authorizeAs?: ActionDefinition;
   service: string;
   input: unknown;
   connectionName?: string;
@@ -92,7 +103,10 @@ export class ProxyRunner {
       };
     }
 
-    const decision = input.policy.evaluateProxy(provider.service);
+    const decision =
+      input.authorizeAs && input.localExecutor && input.authorizeAs.service === provider.service
+        ? input.policy.evaluate(input.authorizeAs)
+        : input.policy.evaluateProxy(provider.service);
     if (!decision.allowed) {
       return {
         ok: false,
