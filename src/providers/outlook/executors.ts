@@ -4,12 +4,13 @@ import type { PollDefinition } from "../../triggers/common/poll.ts";
 import type { ProviderActionHandlers } from "../provider-runtime.ts";
 import type { OAuthProviderContext } from "../provider-runtime.ts";
 
-import { compactObject, requiredRecord } from "../../core/cast.ts";
+import { base64Bytes, looseArray, compactObject, requiredRecord } from "../../core/cast.ts";
 import { microsoftProfile } from "../../oauth/microsoft-profile.ts";
 import {
   defineOAuthProviderExecutors,
   defineProviderProxy,
   providerInputError,
+  requiredInputString,
   ProviderRequestError,
 } from "../provider-runtime.ts";
 import { microsoftGraphJson, microsoftGraphRequest } from "./microsoft-graph.ts";
@@ -389,6 +390,7 @@ function buildMessageWritePayload(
               content: requiredString(input.body, "body"),
             }
           : undefined,
+    attachments: input.attachments === undefined ? undefined : messageAttachments(input.attachments),
     toRecipients: normalizeRecipients(input.toRecipients),
     ccRecipients: normalizeRecipients(input.ccRecipients),
     bccRecipients: normalizeRecipients(input.bccRecipients),
@@ -398,6 +400,22 @@ function buildMessageWritePayload(
   });
 
   return payload;
+}
+
+function messageAttachments(value: unknown) {
+  let total = 0;
+  return looseArray(value).map((item) => {
+    const file = requiredRecord(item, "attachment", providerInputError);
+    const contentBytes = requiredInputString(file.contentBase64, "contentBase64");
+    total += base64Bytes(contentBytes, "contentBase64", providerInputError).byteLength;
+    if (total >= 3_000_000) throw providerInputError("Outlook attachments must total less than 3 MB.");
+    return {
+      "@odata.type": "#microsoft.graph.fileAttachment",
+      name: requiredInputString(file.filename, "filename"),
+      contentType: requiredInputString(file.mimeType, "mimeType"),
+      contentBytes,
+    };
+  });
 }
 
 function buildReplyMessagePayload(input: Record<string, unknown>) {

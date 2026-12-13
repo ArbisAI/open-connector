@@ -246,3 +246,78 @@ async function execute(actionName: string, input: Record<string, unknown>) {
     context,
   );
 }
+
+describe("Outlook invoice attachments", () => {
+  beforeEach(() => setDefaultGuardedFetchDnsLookup(null));
+  afterEach(() => {
+    setDefaultGuardedFetchDnsLookup(undefined);
+    vi.unstubAllGlobals();
+  });
+
+  it("sends a PDF in the same Graph message as its subject, body and recipient", async () => {
+    const requests: Request[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(input instanceof Request ? input : new Request(input, init));
+      return new Response(null, { status: 202 });
+    });
+    const result = await execute("send_email", {
+      subject: "Invoice 12",
+      body: "Please find your invoice attached.",
+      toRecipients: ["buyer@example.test"],
+      attachments: [{ filename: "invoice.pdf", mimeType: "application/pdf", contentBase64: "JVBERi0=" }],
+    });
+    expect(result.ok).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe("https://graph.microsoft.com/v1.0/me/sendMail");
+    expect(await requests[0].json()).toMatchObject({
+      message: {
+        subject: "Invoice 12",
+        toRecipients: [{ emailAddress: { address: "buyer@example.test" } }],
+        attachments: [
+          {
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            name: "invoice.pdf",
+            contentType: "application/pdf",
+            contentBytes: "JVBERi0=",
+          },
+        ],
+      },
+    });
+  });
+
+  it("rejects malformed attachment bytes without sending a partial invoice", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const result = await execute("send_email", {
+      subject: "Invoice",
+      body: "Invoice",
+      toRecipients: ["buyer@example.test"],
+      attachments: [{ filename: "invoice.pdf", mimeType: "application/pdf", contentBase64: "not base64!" }],
+    });
+    expect(result.ok).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
+it("rejects oversized Outlook attachments before sending", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const result = await execute("send_email", {
+      subject: "Invoice",
+      body: "Invoice",
+      toRecipients: ["buyer@example.test"],
+      attachments: [
+        {
+          filename: "invoice.pdf",
+          mimeType: "application/pdf",
+          contentBase64: Buffer.alloc(3000000).toString("base64"),
+        },
+      ],
+    });
+    expect(result.ok).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -244,6 +244,20 @@ const actions: OutlookActionSource[] = [
     input(
       {
         ...messageWriteFields,
+        attachments: s.array(
+          s.object(
+            {
+              filename: s.string({ minLength: 1, maxLength: 255 }),
+              mimeType: s.string({ minLength: 1, maxLength: 255 }),
+              contentBase64: s.string({ minLength: 1, maxLength: 4000000 }),
+            },
+            { required: ["filename", "mimeType", "contentBase64"] },
+          ),
+          {
+            maxItems: 10,
+            description: "File attachments, under 3 MB decoded in total.",
+          },
+        ),
         saveToSentItems: s.boolean({ description: "Whether to save the sent message in Sent Items." }),
       },
       ["subject", "body"],
