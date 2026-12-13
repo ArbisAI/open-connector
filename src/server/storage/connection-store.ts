@@ -142,4 +142,55 @@ export class SqlConnectionStore implements IConnectionStore {
         409,
       );
   }
+
+  async getPendingRevocation(id: string): Promise<StoredLocalConnection | undefined> {
+    const [[row]] = await this.transaction([
+      { sql: "select * from connection_revocations where id = ?", values: [id] },
+    ]);
+    if (!row) return undefined;
+    return {
+      id: row.id as string,
+      revision: row.revision as string,
+      service: row.service as string,
+      connectionName: row.connection_name as string,
+      credential: JSON.parse(await this.codec.decode(row.value as string)) as ResolvedCredential,
+    };
+  }
+
+  async deleteExact(connection: StoredConnection): Promise<boolean> {
+    const permitted = `id = ? and revision = ? and not exists
+      (select 1 from trigger_subscriptions where connection_id = connections.id
+       and mode <> 'resource-set' and status in ('active', 'deleting'))`;
+    const [, , removed] = await this.transaction([
+      { sql: "update connections set revision = revision where id = ?", values: [connection.id] },
+      queueSaasConnections(permitted, [connection.id, connection.revision]),
+      { sql: `delete from connections where ${permitted} returning id`, values: [connection.id, connection.revision] },
+    ]);
+    return removed.length === 1;
+  }
+
+  async stageRevocation(connection: StoredLocalConnection): Promise<boolean> {
+    const [, , , [pending]] = await this.transaction([
+      { sql: "update connections set revision = revision where id = ?", values: [connection.id] },
+      {
+        sql: `insert into connection_revocations (id, revision, service, connection_name, value, created_at)
+        select id, revision, service, connection_name, value, ? from connections
+        where id = ? and revision = ? and source = 'local' and not exists
+        (select 1 from trigger_subscriptions where connection_id = connections.id and mode <> 'resource-set' and status in ('active', 'deleting'))
+        on conflict (id) do nothing`,
+        values: [new Date().toISOString(), connection.id, connection.revision],
+      },
+      {
+        sql: `delete from connections where id = ? and revision = ? and exists
+        (select 1 from connection_revocations where id = connections.id and revision = connections.revision)`,
+        values: [connection.id, connection.revision],
+      },
+      { sql: "select id from connection_revocations where id = ?", values: [connection.id] },
+    ]);
+    return pending !== undefined;
+  }
+
+  async completeRevocation(id: string): Promise<void> {
+    await this.transaction([{ sql: "delete from connection_revocations where id = ?", values: [id] }]);
+  }
 }
