@@ -64,71 +64,65 @@ async function downloadWhatsAppFile(
     }
     const credential = await requireApiKeyCredential(context, "whatsapp");
     const headers = { Authorization: `Bearer ${credential.apiKey}` };
-    return await runProviderRequest(
-      { label, signal: context.signal, timeoutMs: 15000 },
-      async (signal) => {
-        const metadataResponse = await providerFetch(
-          `${whatsappGraphApiBaseUrl}/${whatsappGraphApiVersion}/${mediaId}?phone_number_id=${phoneNumberId}`,
-          {
-            headers,
-            signal,
-            redirect: "manual",
-          },
-        );
-        if (!metadataResponse.ok) {
-          await metadataResponse.body?.cancel();
-          throw new ProviderRequestError(metadataResponse.status, "WhatsApp media lookup failed.");
-        }
-        const metadata = optionalRecord(
-          await readProviderJsonBody(metadataResponse, {
-            maxBytes: 64 * 1024,
-            emptyBody: "error",
-            invalidJsonMessage: "Invalid WhatsApp media metadata.",
-          }),
-        );
-        const url = new URL(optionalString(metadata?.url) ?? "invalid");
-        const mimeType = optionalString(metadata?.mime_type)?.split(";")[0]?.toLowerCase();
-        if (!mimeType || !rules.mimeTypes.test(mimeType)) {
-          throw new ProviderRequestError(400, `${label} is not a supported type.`);
-        }
-        if (typeof metadata?.file_size !== "number" || metadata.file_size <= 0 || metadata.file_size > maxBytes) {
-          throw new ProviderRequestError(413, `${label} exceeds the size limit.`);
-        }
-        // A provider URL is still untrusted. Limit credential destinations and let providerFetch
-        // enforce public DNS addresses. Redirects cannot forward this bearer credential elsewhere.
-        if (
-          url.protocol !== "https:" ||
-          url.username ||
-          url.password ||
-          url.port ||
-          !["fbsbx.com", "facebook.com", "whatsapp.net"].some(
-            (host) => url.hostname === host || url.hostname.endsWith(`.${host}`),
-          )
-        ) {
-          throw new ProviderRequestError(400, "Invalid WhatsApp media destination.");
-        }
-        const response = await providerFetch(url, { headers, signal, redirect: "manual" });
-        if (!response.ok) {
-          await response.body?.cancel();
-          throw new ProviderRequestError(response.status, `${label} download failed.`);
-        }
-        const bytes = await readBoundedResponseBytes(response, {
-          maxBytes,
+    return await runProviderRequest({ label, signal: context.signal, timeoutMs: 15000 }, async (signal) => {
+      const metadataResponse = await providerFetch(
+        `${whatsappGraphApiBaseUrl}/${whatsappGraphApiVersion}/${mediaId}?phone_number_id=${phoneNumberId}`,
+        {
+          headers,
           signal,
-          fieldName: label,
-          createError: () => new ProviderRequestError(413, `${label} exceeds the size limit.`),
-        });
-        if (!bytes.length) throw new ProviderRequestError(400, `${label} is empty.`);
-        return { ok: true as const, response: { status: 200, headers: { "content-type": mimeType }, data: bytes } };
-      },
-    );
+          redirect: "manual",
+        },
+      );
+      if (!metadataResponse.ok) {
+        await metadataResponse.body?.cancel();
+        throw new ProviderRequestError(metadataResponse.status, "WhatsApp media lookup failed.");
+      }
+      const metadata = optionalRecord(
+        await readProviderJsonBody(metadataResponse, {
+          maxBytes: 64 * 1024,
+          emptyBody: "error",
+          invalidJsonMessage: "Invalid WhatsApp media metadata.",
+        }),
+      );
+      const url = new URL(optionalString(metadata?.url) ?? "invalid");
+      const mimeType = optionalString(metadata?.mime_type)?.split(";")[0]?.toLowerCase();
+      if (!mimeType || !rules.mimeTypes.test(mimeType)) {
+        throw new ProviderRequestError(400, `${label} is not a supported type.`);
+      }
+      if (typeof metadata?.file_size !== "number" || metadata.file_size <= 0 || metadata.file_size > maxBytes) {
+        throw new ProviderRequestError(413, `${label} exceeds the size limit.`);
+      }
+      // A provider URL is still untrusted. Limit credential destinations and let providerFetch
+      // enforce public DNS addresses. Redirects cannot forward this bearer credential elsewhere.
+      if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.port ||
+        !["fbsbx.com", "facebook.com", "whatsapp.net"].some(
+          (host) => url.hostname === host || url.hostname.endsWith(`.${host}`),
+        )
+      ) {
+        throw new ProviderRequestError(400, "Invalid WhatsApp media destination.");
+      }
+      const response = await providerFetch(url, { headers, signal, redirect: "manual" });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new ProviderRequestError(response.status, `${label} download failed.`);
+      }
+      const bytes = await readBoundedResponseBytes(response, {
+        maxBytes,
+        signal,
+        fieldName: label,
+        createError: () => new ProviderRequestError(413, `${label} exceeds the size limit.`),
+      });
+      if (!bytes.length) throw new ProviderRequestError(400, `${label} is empty.`);
+      return { ok: true as const, response: { status: 200, headers: { "content-type": mimeType }, data: bytes } };
+    });
   } catch (error) {
     // Do not expose URLs, credentials, provider bodies, or file contents in error details.
     return toProviderProxyError(
-      new ProviderRequestError(
-        error instanceof ProviderRequestError ? error.status : 502,
-        `${label} download failed.`,
-      ),
+      new ProviderRequestError(error instanceof ProviderRequestError ? error.status : 502, `${label} download failed.`),
       `${label} download failed.`,
     );
   }
