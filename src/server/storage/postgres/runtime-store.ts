@@ -138,6 +138,7 @@ export class PostgresRuntimeDatabase implements RuntimeDatabase {
         delete from managed_project;
         delete from trigger_subscriptions;
       delete from connections;
+        delete from connection_revocations;
         delete from oauth_client_configs;
         delete from oauth_states;
         delete from connection_requests;
@@ -155,10 +156,18 @@ export class PostgresRuntimeDatabase implements RuntimeDatabase {
     await runInTransaction(this.pool, async (client) => {
       await client.query("select pg_advisory_xact_lock(1326382671, 2)");
       await client.query(
-        "lock table connections, oauth_client_configs, oauth_states, connection_requests, idempotency_records, managed_project, oauth_sources, saas_cleanup, instance_identity, trigger_subscriptions in access exclusive mode",
+        "lock table connections, connection_revocations, oauth_client_configs, oauth_states, connection_requests, idempotency_records, managed_project, oauth_sources, saas_cleanup, instance_identity, trigger_subscriptions in access exclusive mode",
       );
 
       const project = await client.query<RuntimeRow>("select value from managed_project where id = 1");
+      const revocations = await client.query<RuntimeRow>("select id, value from connection_revocations");
+      for (const row of revocations.rows) {
+        const value = await nextSecretCodec.encode(await this.secretCodec.decode(readString(row, "value")));
+        await client.query("update connection_revocations set value = $1 where id = $2", [
+          value,
+          readString(row, "id"),
+        ]);
+      }
       if (project.rows.length && !nextSecretCodec.encrypted)
         throw new Error("SaaS project configuration requires encrypted storage.");
       for (const row of project.rows) {
