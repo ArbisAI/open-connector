@@ -2,13 +2,15 @@
 
 Nexo's Email default can select Outlook. Invoice emails must therefore carry their PDF through Outlook's existing `send_email` action as well as Gmail.
 
-The Outlook action now accepts up to ten attachments with `filename`, `mimeType` and `contentBase64`. The executor validates base64 and requires decoded attachment bytes to total less than 3,000,000. It produces Microsoft Graph `fileAttachment` objects in the same `sendMail` request as the subject, recipients and body. Invalid/oversized attachments fail before any provider request, so a partial invoice is never sent.
+For Outlook, up to ten attachments under 3,000,000 bytes in total use the normal sendMail request. One attachment from 3,000,000 bytes through 10 MiB uses Microsoft’s draft upload flow. This covers scanned invoices accepted by Nexo. It requires Mail.Send and Mail.ReadWrite. Invalid content, excessive size, and insufficient permissions stop the operation before creating a draft.
 
-The existing request runtime and delegated Mail.Send permission remain unchanged. The connector performs no new default selection; Nexo supplies the selected account. Microsoft Graph's successful response confirms acceptance for sending, not recipient inbox delivery.
+The gateway prepares a review containing the sender’s message and a SHA-256 fingerprint of each attachment. The fingerprint identifies the exact bytes without placing a second copy into the 1 MiB approval record. Execution verifies the reviewed content before any send. Gmail already accepts PDFs. Its large base64 invoice path now uses the same principle so the approval record remains small while the original file is available in the preview.
 
-The provider tests verify the exact Graph message body and rejection before network activity. `npm run fix-check` validates lint/format/types; build the generated catalog through the normal release workflow. Deploy this support before Chat starts sending invoice attachments through Outlook. Live mailbox delivery and PDF opening remain manual acceptance checks after authorized deployment.
+For a large Outlook file, the connector creates one draft, requests an upload session and uploads sequential ranges. It sends only when Microsoft confirms the final range. A lost range response triggers one progress check against that same session. The temporary upload URL stays in memory, accepts only HTTPS Outlook hosts and never receives a bearer token. Redirects are refused. An incomplete upload triggers a best-effort draft deletion. After the final send starts, a lost reply never triggers a second send or deletion.
 
-Reference: [Microsoft Graph sendMail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0).
+Automated cases cover 2,999,999 and 3,000,000 bytes, 10 MiB, oversized files, changed approvals, missing permissions, interrupted transfers, redirects, and uncertain sends. Test the final attachment and sender with live Gmail and Outlook mailboxes after authorized deployment. Microsoft’s acceptance for sending does not prove inbox delivery.
+
+See [Microsoft Graph large attachments](https://learn.microsoft.com/en-us/graph/outlook-large-attachments) and [sendMail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0).
 
 ## Independent release base and checks
 
