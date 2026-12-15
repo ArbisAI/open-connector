@@ -31,7 +31,7 @@ const service = "mercadopago";
  */
 
 interface MercadoPagoActionSource {
-  name: MercadoPagoActionName;
+  name: string;
   operationType: ActionDefinition["operationType"];
   description: string;
   inputSchema: JsonSchema;
@@ -1070,55 +1070,6 @@ const actions: MercadoPagoActionSource[] = [
   ),
 ];
 
-export type MercadoPagoActionName =
-  | "identify_account"
-  | "get_balance"
-  | "list_balance_transactions"
-  | "create_releases_report"
-  | "get_report_task"
-  | "create_customer"
-  | "update_customer"
-  | "get_customer"
-  | "search_customers"
-  | "list_customers"
-  | "delete_customer"
-  | "create_plan"
-  | "update_plan"
-  | "get_plan"
-  | "search_plans"
-  | "get_payment"
-  | "search_payments"
-  | "get_merchant_order"
-  | "search_merchant_orders"
-  | "list_open_merchant_orders"
-  | "get_subscription_invoice"
-  | "search_subscription_invoices"
-  | "create_payment_link"
-  | "get_payment_link"
-  | "search_payment_links"
-  | "update_payment_link"
-  | "create_subscription"
-  | "get_subscription"
-  | "update_subscription"
-  | "search_subscriptions"
-  | "pause_subscription"
-  | "cancel_subscription"
-  | "list_refunds"
-  | "get_refund"
-  | "create_refund"
-  | "list_payment_methods"
-  | "get_installments"
-  | "list_identification_types"
-  | "create_offline_payment"
-  | "get_order"
-  | "search_orders"
-  | "cancel_order"
-  | "capture_order"
-  | "refund_order"
-  | "get_chargeback"
-  | "search_claims"
-  | "get_claim";
-
 export const mercadoPagoActions: ActionDefinition[] = actions.map((source) =>
   defineProviderAction(service, {
     name: source.name,
@@ -1132,7 +1083,7 @@ export const mercadoPagoActions: ActionDefinition[] = actions.map((source) =>
 );
 
 function action(
-  name: MercadoPagoActionName,
+  name: string,
   operationType: ActionDefinition["operationType"],
   description: string,
   inputSchema: JsonSchema,

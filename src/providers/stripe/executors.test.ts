@@ -119,6 +119,21 @@ describe("stripe create_payment_link", () => {
     expect(requests[1].form["metadata[nexo_invoice_ref]"]).toBe("inv_0042");
   });
 
+  it("puts the same metadata on the payment, so the charge carries the invoice tag", async () => {
+    const { fetcher, requests } = createFetcher(happyRoutes);
+    await stripeActionHandlers.create_payment_link(
+      { ...validInput, metadata: { nexo_invoice_id: "0123456789abcdef01234567" } },
+      { apiKey, fetcher },
+    );
+    expect(requests[1].form["payment_intent_data[metadata][nexo_invoice_id]"]).toBe("0123456789abcdef01234567");
+  });
+
+  it("sends no payment metadata when the caller gives none", async () => {
+    const { fetcher, requests } = createFetcher(happyRoutes);
+    await stripeActionHandlers.create_payment_link(validInput, { apiKey, fetcher });
+    expect(Object.keys(requests[1].form).some((key) => key.startsWith("payment_intent_data"))).toBe(false);
+  });
+
   it.each([
     ["a fractional amount", { amount: 1250.5 }],
     ["a zero amount", { amount: 0 }],

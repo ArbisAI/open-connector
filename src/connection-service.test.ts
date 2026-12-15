@@ -1,4 +1,4 @@
-import type { IConnectionStore, StoredConnection } from "./connection-service.ts";
+import type { IConnectionStore, StoredConnection, StoredLocalConnection } from "./connection-service.ts";
 import type { ProviderHttpAttempt, ProviderHttpDispatchOptions } from "./core/provider-http-dispatch.ts";
 import type { ActionExecutor, CredentialValidators, ProviderDefinition, ResolvedCredential } from "./core/types.ts";
 import type { MarketplaceService } from "./marketplace/marketplace-service.ts";
@@ -1434,6 +1434,25 @@ describe("ConnectionService disconnect revocation", () => {
     expect(await store.get(provider.service, "calendar")).toBeUndefined();
   });
 
+  it("retries company revocation without making the detached credential executable", async () => {
+    const { service, store } = await connectRevocable(revocableProvider);
+    const stored = await store.get("revocable", "default");
+    if (!stored) throw new Error("Missing test connection");
+    let calls = 0;
+    const fetcher = stubRevocationResponse(() => new Response(null, { status: ++calls === 1 ? 503 : 200 }));
+    await expect(service.disconnectForCompany(stored.id, true)).rejects.toMatchObject({
+      code: "oauth_token_revocation_failed",
+    });
+    expect(await store.get("revocable", "default")).toBeUndefined();
+    expect(await store.getPendingRevocation(stored.id)).toBeDefined();
+    await expect(service.resolveForExecution("revocable", "default", stored.id)).rejects.toMatchObject({
+      code: "connection_not_found",
+    });
+    await expect(service.disconnectForCompany(stored.id, true)).resolves.toBeUndefined();
+    expect(await store.getPendingRevocation(stored.id)).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("deletes the connection before posting the refresh token once", async () => {
     const { service, store, logger } = await connectRevocable(revocableProvider);
     const fetcher = stubRevocationResponse(async () => {
@@ -1654,6 +1673,31 @@ class FakeProviderLoader implements IProviderLoader {
 
 class MemoryConnectionStore implements IConnectionStore {
   private readonly store = new Map<string, StoredConnection>();
+  private readonly revocations = new Map<string, StoredLocalConnection>();
+
+  async deleteExact(connection: StoredConnection): Promise<boolean> {
+    const key = createConnectionKey(connection.service, connection.connectionName);
+    const current = this.store.get(key);
+    if (current?.id !== connection.id || current.revision !== connection.revision) return false;
+    return this.store.delete(key);
+  }
+
+  async getPendingRevocation(id: string): Promise<StoredLocalConnection | undefined> {
+    return this.revocations.get(id);
+  }
+
+  async stageRevocation(connection: StoredLocalConnection): Promise<boolean> {
+    const key = createConnectionKey(connection.service, connection.connectionName);
+    const current = this.store.get(key);
+    if (current?.id !== connection.id || current.revision !== connection.revision) return false;
+    this.revocations.set(connection.id, connection);
+    this.store.delete(key);
+    return true;
+  }
+
+  async completeRevocation(id: string): Promise<void> {
+    this.revocations.delete(id);
+  }
 
   async get(service: string, connectionName: string): Promise<StoredConnection | undefined> {
     return this.store.get(createConnectionKey(service, connectionName));

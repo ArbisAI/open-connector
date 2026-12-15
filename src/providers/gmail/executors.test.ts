@@ -1,8 +1,10 @@
 import type { ExecutionContext } from "../../core/types.ts";
+import type { PreparedAction } from "../approval.ts";
 
 import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { serializeRuntimeActionResult } from "../../server/api/runtime-api.ts";
+import { approvalInputHash, isPreparedAction } from "../approval.ts";
 import { executors, gmailActionHandlers, proxy } from "./executors.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -219,4 +221,37 @@ describe("Gmail get_message", () => {
       ],
     });
   });
+});
+
+it("binds a large invoice to its Gmail review and submits the complete MIME once", async () => {
+  const actionId = "gmail.send_email";
+  const send = executors[actionId]!;
+  const attachment = {
+    filename: "scan.pdf",
+    mimeType: "application/pdf",
+    contentBase64: Buffer.alloc(10 * 1024 * 1024, 1).toString("base64"),
+  };
+  const input = { to: "buyer@example.test", subject: "Invoice", body: "Attached", attachments: [attachment] };
+  const sent: string[] = [];
+  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+    const { raw } = await new Request(url, init).json();
+    sent.push(Buffer.from(raw, "base64url").toString("utf8"));
+    return Response.json({ id: "delivered" });
+  });
+  const review = await send(input, { ...credentialContext, approval: { mode: "prepare", actionId } });
+  expect(review.ok).toBe(true);
+  const prepared = {
+    ...(review.output as PreparedAction),
+    version: 1 as const,
+    actionId,
+    connectionId: "test",
+    inputHash: approvalInputHash(input),
+  };
+  expect(isPreparedAction(prepared)).toBe(true);
+  const context = { ...credentialContext, approval: { mode: "execute" as const, prepared } };
+  expect((await send({ ...input, subject: "Changed" }, context)).ok).toBe(false);
+  expect(sent).toHaveLength(0);
+  expect((await send(input, context)).ok).toBe(true);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].replaceAll("\r\n", "").includes(attachment.contentBase64)).toBe(true);
 });
