@@ -78,6 +78,9 @@
     "vitest": "^4.1.11",
     "wrangler": "^4.131.2"
   },
+  "overrides": {
+    "ws": "^8.23.0"
+  },
   "allowScripts": {
     "fsevents@2.3.3": true,
     "esbuild@0.28.1": true,

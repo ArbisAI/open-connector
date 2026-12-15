@@ -10,6 +10,7 @@ import type { ProviderActionHandlers } from "../provider-runtime.ts";
 import type { GmailDraftResource, GmailMessageResource, GmailReplyHeaders, GmailThreadResource } from "./message.ts";
 
 import { format as schemaFormat } from "@cfworker/json-schema";
+import { sha256Hex } from "../../core/aws-sigv4.ts";
 import {
   looseArray,
   optionalBoolean,
@@ -67,6 +68,7 @@ interface ActionContext {
   userId: string;
   accessToken: string;
   fetcher: typeof fetch;
+  reviewBody?: string;
   transitFiles?: ExecutionContext["transitFiles"];
   signal?: AbortSignal;
 }
@@ -271,7 +273,11 @@ export const gmailActionHandlers: ProviderActionHandlers<typeof service, ActionH
 export const executors: ProviderExecutors = defineProviderExecutors<ActionContext>({
   service,
   handlers: gmailActionHandlers,
-  async createContext(context: ExecutionContext, fetcher: typeof fetch): Promise<ActionContext> {
+  async createContext(
+    context: ExecutionContext,
+    fetcher: typeof fetch,
+    input: Record<string, unknown>,
+  ): Promise<ActionContext> {
     const resolved = await resolveGoogleAccessToken({
       service,
       scopes: gmailOAuthScopes,
@@ -279,6 +285,46 @@ export const executors: ProviderExecutors = defineProviderExecutors<ActionContex
       fetcher,
       signal: context.signal,
     });
+    const approval = context.approval;
+    const action = approval?.mode === "prepare" ? approval.actionId : approval?.prepared.actionId;
+    // A scanned invoice can exceed the 1 MiB snapshot once MIME encoded. Keep
+    // the reviewed message and the file digest, then verify both before dispatch.
+    const file =
+      Array.isArray(input.attachments) && input.attachments.length === 1
+        ? optionalRecord(input.attachments[0])
+        : undefined;
+    if (
+      action === "gmail.send_email" &&
+      typeof file?.contentBase64 === "string" &&
+      file.contentBase64.length >= 400_000
+    ) {
+      const attachments = await readGmailAttachments(input.attachments, {});
+      const attachment = attachments?.[0];
+      if (!attachment) throw providerInputError("Missing Gmail attachment.");
+      const { contentBase64, ...metadata } = attachment;
+      const reviewBody = JSON.stringify({
+        raw: gmailSendRaw(input, undefined),
+        attachment: { ...metadata, sha256: sha256Hex(contentBase64) },
+      });
+      const body = JSON.stringify({ raw: gmailSendRaw(input, attachments) });
+      const transport = (async (url: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(url, init);
+        if (
+          request.url !== gmailUserUrl("me", "messages", "send") ||
+          request.method !== "POST" ||
+          (await request.text()) !== reviewBody
+        )
+          throw providerInputError("The email changed. Review it again.");
+        return fetcher(url, { ...init, body });
+      }) as typeof fetch;
+      return {
+        userId: "me",
+        accessToken: resolved.accessToken,
+        fetcher: transport,
+        reviewBody,
+        signal: context.signal,
+      };
+    }
     return {
       userId: "me",
       accessToken: resolved.accessToken,
@@ -429,31 +475,33 @@ async function listThreads(input: Record<string, unknown>, userId: string, acces
   };
 }
 
+function gmailSendRaw(input: Record<string, unknown>, attachments: Awaited<ReturnType<typeof readGmailAttachments>>) {
+  const recipients = buildRecipients(input);
+  return encodeMimeMessage({
+    to: recipients.to,
+    cc: recipients.cc,
+    bcc: recipients.bcc,
+    subject: optionalRawString(input.subject),
+    body: optionalRawString(input.body) ?? optionalRawString(input.messageBody),
+    isHtml: input.isHtml === true,
+    from: optionalRawString(input.fromEmail),
+    attachments,
+  });
+}
+
 async function sendEmail(input: Record<string, unknown>, context: ActionContext) {
   const { userId, accessToken, fetcher } = context;
-  const attachments = await readGmailAttachments(input.attachments, context);
-  const recipients = buildRecipients(input);
+  const body =
+    context.reviewBody ??
+    JSON.stringify({
+      raw: gmailSendRaw(input, await readGmailAttachments(input.attachments, context)),
+    });
   const response = await fetchJson<{ id: string; threadId?: string }>(
     gmailUserUrl(userId, "messages", "send"),
     accessToken,
     fetcher,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        raw: encodeMimeMessage({
-          to: recipients.to,
-          cc: recipients.cc,
-          bcc: recipients.bcc,
-          subject: optionalRawString(input.subject),
-          body: optionalRawString(input.body) ?? optionalRawString(input.messageBody),
-          isHtml: input.isHtml === true,
-          from: optionalRawString(input.fromEmail),
-          attachments,
-        }),
-      }),
-    },
+    { method: "POST", body },
   );
-
   return { messageId: response.id, threadId: optionalString(response.threadId) };
 }
 
