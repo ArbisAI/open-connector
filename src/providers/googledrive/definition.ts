@@ -1,7 +1,7 @@
 import type { ProviderDefinition } from "../../core/types.ts";
 
 import { googledriveActions } from "./actions.ts";
-import { googledriveOAuthScopes } from "./scopes.ts";
+import { googledriveAuthorizableScopes, googledriveDefaultSelectedScopes } from "./scopes.ts";
 import {
   snapshot as triggerSnapshot0_0,
   additionalSnapshot0 as triggerSnapshot0_1,
@@ -27,7 +27,15 @@ export const provider: ProviderDefinition = {
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
       revocationUrl: "https://oauth2.googleapis.com/revoke",
-      scopes: googledriveOAuthScopes,
+      scopes: googledriveAuthorizableScopes,
+      authorizationOptions: googledriveAuthorizableScopes.map((id) => ({
+        id,
+        label: id.split("/").pop() ?? id,
+        description: "Optional Google permission. Reading files does not require write access.",
+        required: false,
+        defaultSelected: googledriveDefaultSelectedScopes.has(id),
+        risk: "sensitive",
+      })),
       tokenEndpointAuthMethod: "client_secret_post",
       authorizationParams: {
         access_type: "offline",
