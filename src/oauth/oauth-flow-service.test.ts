@@ -1170,6 +1170,8 @@ describe("OAuthFlowService", () => {
   });
 
   it("stores the token returned by a provider OAuth runtime", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
     let callbackParameters: Record<string, string> | undefined;
     const services = createServices([oauthProvider], {
       oauthRuntime: {

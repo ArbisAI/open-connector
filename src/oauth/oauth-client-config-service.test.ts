@@ -3,6 +3,8 @@ import type { IOAuthClientConfigStore, OAuthClientConfig } from "./oauth-client-
 
 import { describe, expect, it } from "vitest";
 import { createCatalogStore } from "../catalog-store.ts";
+import { provider as gmailProvider } from "../providers/gmail/definition.ts";
+import { provider as googledriveProvider } from "../providers/googledrive/definition.ts";
 import { OAuthClientConfigService } from "./oauth-client-config-service.ts";
 
 describe("OAuthClientConfigService", () => {
@@ -356,6 +358,60 @@ describe("OAuthClientConfigService", () => {
       service.normalizeConfig("example", { clientId: "client-id", clientSecret: "client-secret", redirectUri })
         .redirectUri,
     ).toBe(redirectUri);
+  });
+});
+
+describe("Google Drive OAuth client", () => {
+  const gmailClient: OAuthClientConfig = {
+    service: "gmail",
+    clientId: "google-client-id",
+    clientSecret: "google-client-secret",
+    extra: {},
+    secretExtra: {},
+  };
+
+  it("reuses the Gmail Google app with identity and read-only Drive scopes", async () => {
+    const store = new MemoryOAuthClientConfigStore();
+    await store.set(gmailClient);
+    const service = new OAuthClientConfigService({
+      catalog: createCatalogStore([gmailProvider, googledriveProvider]),
+      origin: "https://connector.example",
+      store,
+    });
+
+    const config = await service.getConfig("googledrive");
+
+    expect(config).toMatchObject({ service: "googledrive", clientId: "google-client-id" });
+    expect(service.getEffectiveScopes("googledrive", config!)).toEqual([
+      "openid",
+      "email",
+      "profile",
+      "https://www.googleapis.com/auth/drive.readonly",
+    ]);
+    expect(await store.get("googledrive")).toBeUndefined();
+  });
+
+  it("keeps a Drive client configured for Drive itself", async () => {
+    const store = new MemoryOAuthClientConfigStore();
+    await store.set(gmailClient);
+    await store.set({ ...gmailClient, service: "googledrive", clientId: "drive-client-id" });
+    const service = new OAuthClientConfigService({
+      catalog: createCatalogStore([gmailProvider, googledriveProvider]),
+      origin: "https://connector.example",
+      store,
+    });
+
+    await expect(service.getConfig("googledrive")).resolves.toMatchObject({ clientId: "drive-client-id" });
+  });
+
+  it("is unavailable when no Google app is configured", async () => {
+    const service = new OAuthClientConfigService({
+      catalog: createCatalogStore([gmailProvider, googledriveProvider]),
+      origin: "https://connector.example",
+      store: new MemoryOAuthClientConfigStore(),
+    });
+
+    await expect(service.getConfig("googledrive")).resolves.toBeUndefined();
   });
 });
 

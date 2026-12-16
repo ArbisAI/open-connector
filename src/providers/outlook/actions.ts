@@ -238,12 +238,26 @@ const actions: OutlookActionSource[] = [
   action(
     "send_email",
     "write",
-    "Send a new Outlook email in a single operation, without creating a standalone draft first.",
+    "Send an Outlook email. A file of 3 MB or more requires Mail.ReadWrite to upload it to a draft before sending.",
     outlookSendScopes,
     [outlookProviderScopes.mailSend],
     input(
       {
         ...messageWriteFields,
+        attachments: s.array(
+          s.object(
+            {
+              filename: s.string({ minLength: 1, maxLength: 255 }),
+              mimeType: s.string({ minLength: 1, maxLength: 255 }),
+              contentBase64: s.string({ minLength: 1, maxLength: 13981016 }),
+            },
+            { required: ["filename", "mimeType", "contentBase64"] },
+          ),
+          {
+            maxItems: 10,
+            description: "Up to ten files under 3 MB total, or one file up to 10 MiB.",
+          },
+        ),
         saveToSentItems: s.boolean({ description: "Whether to save the sent message in Sent Items." }),
       },
       ["subject", "body"],

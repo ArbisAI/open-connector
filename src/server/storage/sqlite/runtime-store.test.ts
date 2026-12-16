@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AesGcmSecretCodec } from "../../secrets/secret-codec.ts";
 import { connectionRequestStoreTests } from "../connection-request-store.cases.ts";
+import { connectionRevocationTests } from "../connection-revocation.cases.ts";
 import { retiredUserMappingMigrationSource } from "../migration-retirement.fixtures.ts";
 import { createDirectoryMigrationSource, defaultMigrationSource } from "../migration-source.ts";
 import { RuntimeTokenService } from "../runtime-token-service.ts";
@@ -35,6 +36,53 @@ afterEach(async () => {
 });
 
 describe("SqliteRuntimeDatabase", () => {
+  it("retains encrypted revocation after restart and key rotation", async () => {
+    const path = await createDatabasePath();
+    const oldCodec = new AesGcmSecretCodec("revocation-old-key");
+    const nextCodec = new AesGcmSecretCodec("revocation-next-key");
+    const database = new SqliteRuntimeDatabase(path, { secretCodec: oldCodec });
+    const connection = await database.connectionStore.set("github", "revoking", retiredMappingCredential);
+    expect(await database.connectionStore.stageRevocation?.(connection)).toBe(true);
+    const inspector = new DatabaseSync(path, { readOnly: true });
+    expect(inspector.prepare("select value from connection_revocations").get()).toMatchObject({
+      value: expect.stringMatching(/^enc:v1:/),
+    });
+    inspector.close();
+    await database.rotateSecretCodec(nextCodec);
+    database.close();
+    const restarted = new SqliteRuntimeDatabase(path, { secretCodec: nextCodec });
+    try {
+      expect(await restarted.connectionStore.get("github", "revoking")).toBeUndefined();
+      expect(await restarted.connectionStore.getPendingRevocation?.(connection.id)).toMatchObject({
+        credential: retiredMappingCredential,
+      });
+      restarted.resetRuntimeData();
+      expect(await restarted.connectionStore.getPendingRevocation?.(connection.id)).toBeUndefined();
+    } finally {
+      restarted.close();
+    }
+  });
+
+  it("keeps active subscription credentials intact when staging revocation is refused", async () => {
+    const path = await createDatabasePath();
+    const database = new SqliteRuntimeDatabase(path, { secretCodec: new AesGcmSecretCodec("revocation-trigger-test") });
+    const inspect = new DatabaseSync(path);
+    try {
+      const connection = await database.connectionStore.set("github", "subscribed", retiredMappingCredential);
+      inspect
+        .prepare(`insert into trigger_subscriptions
+        (id, mode, token_id, connection_id, trigger_id, status, reconcile_at, value)
+        values ('subscription', 'webhook', 'token', ?, 'trigger', 'active', 0, '{}')`)
+        .run(connection.id);
+      expect(await database.connectionStore.stageRevocation?.(connection)).toBe(false);
+      expect(await database.connectionStore.getPendingRevocation?.(connection.id)).toBeUndefined();
+      expect(await database.connectionStore.get("github", "subscribed")).toMatchObject({ id: connection.id });
+    } finally {
+      inspect.close();
+      database.close();
+    }
+  });
+
   it("creates fresh databases without retired user mappings and stores encrypted connections", async () => {
     const path = await createDatabasePath();
     const database = new SqliteRuntimeDatabase(path, { secretCodec: new AesGcmSecretCodec("retirement-test") });
@@ -146,6 +194,7 @@ describe("SqliteRuntimeDatabase", () => {
       "0015_saas_cleanup_runtime.sql",
       "0016_trigger_policy.sql",
       "0017_trigger_subscriptions.sql",
+      "0019_connection_revocations.sql",
     ];
     expect(entries.filter((entry) => entry.message === "sqlite migration started")).toEqual(
       migrations.map((migration) => ({ fields: { migration }, message: "sqlite migration started" })),
@@ -1222,6 +1271,7 @@ describe("SQLite connection requests", () => {
     database.close();
   });
   connectionRequestStoreTests(() => database);
+  connectionRevocationTests(() => database);
   triggerStoreTests(() => database);
   saasProjectStoreTests(() => database);
 });

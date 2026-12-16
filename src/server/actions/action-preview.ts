@@ -152,6 +152,19 @@ export async function buildActionPreview(
         size: file.size,
         contentBase64: file.content.toString("base64"),
       }));
+      if (body.attachment && Array.isArray(original.attachments)) {
+        const file = optionalRecord(original.attachments[0]);
+        const contentBase64 = optionalString(file?.contentBase64);
+        if (contentBase64)
+          preview.attachments = [
+            {
+              name: optionalString(file?.filename) ?? "attachment",
+              mimeType: optionalString(file?.mimeType) ?? "application/octet-stream",
+              size: Buffer.byteLength(contentBase64, "base64"),
+              contentBase64,
+            },
+          ];
+      }
       add("threadId", body.threadId ?? message?.threadId ?? original.threadId);
       add("draftId", body.id ?? original.draftId);
     }
