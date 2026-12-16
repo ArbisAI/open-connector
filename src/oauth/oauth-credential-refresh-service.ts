@@ -106,7 +106,8 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
           "Microsoft returned a different account during refresh. Reconnect Microsoft.",
         );
     }
-    const google = service === "gmail" || service === "googlecalendar" || service === "googleworkspace";
+    const google =
+      service === "gmail" || service === "googlecalendar" || service === "googledrive" || service === "googleworkspace";
     const microsoft = isMicrosoftService(service);
     const scope = refreshed.metadata.scope;
     let grantedScopes = credential.profile.grantedScopes;
