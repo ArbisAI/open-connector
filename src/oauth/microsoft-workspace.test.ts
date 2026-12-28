@@ -109,3 +109,18 @@ it("keeps a temporary mailbox failure retryable", async () => {
   ).rejects.toMatchObject({ status: 503 });
   expect(connections.savePreparedOAuthCredential).not.toHaveBeenCalled();
 });
+
+it("recognizes a mailbox unavailable to apps without exposing provider text", async () => {
+  const connections = fixture();
+  await expect(
+    materializeMicrosoftAccount(
+      connections as unknown as ConnectionService,
+      "root",
+      "outlook",
+      "microsoft:tenant:person",
+      async () =>
+        Response.json({ error: { code: "MailboxNotEnabledForRESTAPI", message: "private" } }, { status: 404 }),
+    ),
+  ).rejects.toMatchObject({ code: "microsoft_mailbox_inactive" });
+  expect(connections.savePreparedOAuthCredential).not.toHaveBeenCalled();
+});

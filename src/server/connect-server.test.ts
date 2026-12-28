@@ -1577,6 +1577,20 @@ describe("ConnectServer", () => {
     });
   });
 
+  it("shows recovery guidance without reflecting an untrusted return address", async () => {
+    const app = createTestServer([apiKeyProvider]).createApp();
+    for (const query of ["state=missing&code=x", "state=missing", "error=access_denied"]) {
+      const response = await app.request("/oauth/callback?" + query + "&returnUri=https://evil.test", {
+        headers: { accept: "text/html" },
+      });
+      expect(response.status).toBe(400);
+      expect(response.headers.has("location")).toBe(false);
+      const text = await response.text();
+      expect(text).toContain("Return to the app");
+      expect(text).not.toContain("evil.test");
+    }
+  });
+
   it("accepts the shared OAuth callback route without a service path segment", async () => {
     const app = createTestServer([apiKeyProvider], { auth: { adminToken: "local-token" } }).createApp();
 

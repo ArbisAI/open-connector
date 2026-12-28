@@ -146,10 +146,18 @@ export class OAuthFlowService {
     const configured = await this.clientConfigs.getConfig(input.service);
     if (!configured)
       throw new OAuthFlowError("oauth_client_config_required", `Configure an OAuth client for ${input.service} first.`);
+    const extra = { ...configured.extra, ...input.extra };
+    // An organization-only request may narrow "common", never widen a tenant-specific app.
+    if (input.service === "microsoft365" && extra.tenant === "organizations") {
+      const tenant = String(configured.extra.tenant ?? "common").trim();
+      if (tenant.toLowerCase() === "consumers")
+        throw new OAuthFlowError("oauth_client_config_required", "Configure Microsoft work account sign-in.");
+      if (tenant && tenant.toLowerCase() !== "common") extra.tenant = tenant;
+    }
     const config = this.clientConfigs.normalizeConfig(input.service, {
       ...configured,
       requestedScopes: requestedScopes ?? configured.requestedScopes,
-      extra: { ...configured.extra, ...input.extra },
+      extra,
       secretExtra: { ...configured.secretExtra, ...input.secretExtra },
     });
     const connectionName = input.target?.connectionName ?? input.connectionName ?? crypto.randomUUID();
@@ -187,17 +195,10 @@ export class OAuthFlowService {
   async rejectAuthorization(state: string, denied: boolean): Promise<string | undefined> {
     const pending = await this.requests.claim(state);
     if (!pending) return undefined;
-    await this.requests.fail(
-      pending.connectionRequestId,
-      denied ? "invalid_input" : "provider_error",
-      denied ? "Authorization was denied." : "OAuth connection failed.",
-    );
-    return callbackReturnUri(
-      pending,
-      "error",
-      denied ? "invalid_input" : "provider_error",
-      denied ? "Authorization was denied." : "OAuth connection failed.",
-    );
+    const code = denied ? (pending.service === "microsoft365" ? "access_denied" : "invalid_input") : "provider_error";
+    const message = denied ? "Authorization was denied." : "OAuth connection failed.";
+    await this.requests.fail(pending.connectionRequestId, code, message);
+    return callbackReturnUri(pending, "error", code, message);
   }
 
   private async prepareAuthorization(
