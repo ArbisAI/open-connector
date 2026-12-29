@@ -195,7 +195,16 @@ export class OAuthFlowService {
   async rejectAuthorization(state: string, denied: boolean): Promise<string | undefined> {
     const pending = await this.requests.claim(state);
     if (!pending) return undefined;
-    const code = denied ? (pending.service === "microsoft365" ? "access_denied" : "invalid_input") : "provider_error";
+    // Keep the legacy callback code for other providers.
+    const reportsDenial = [
+      "microsoft365",
+      "onedrive",
+      "googleworkspace",
+      "gmail",
+      "googlecalendar",
+      "googledrive",
+    ].includes(pending.service);
+    const code = denied ? (reportsDenial ? "access_denied" : "invalid_input") : "provider_error";
     const message = denied ? "Authorization was denied." : "OAuth connection failed.";
     await this.requests.fail(pending.connectionRequestId, code, message);
     return callbackReturnUri(pending, "error", code, message);
