@@ -124,6 +124,22 @@ export class ConnectionRequestStore {
     };
   }
 
+  async cancelLocal(id: string, owner: string, service: string): Promise<ConnectionRequest | undefined> {
+    const [, rows] = await this.transaction([
+      {
+        sql: `update connection_requests set phase = 'completed', status = 'failed', error_code = 'request_cancelled',
+          value = null, updated_at = ? where id = ? and owner = ? and service = ? and kind = 'local'
+          and phase in ('pending', 'processing')`,
+        values: [Date.now(), id, owner, service],
+      },
+      {
+        sql: "select id from connection_requests where id = ? and owner = ? and service = ? and kind = 'local'",
+        values: [id, owner, service],
+      },
+    ]);
+    return rows.length ? this.get(id, owner) : undefined;
+  }
+
   async claim(state: string): Promise<PendingConnectionRequest | undefined> {
     const [[row]] = await this.transaction([
       {
@@ -195,6 +211,11 @@ export class ConnectionRequestStore {
         };
     const results = await this.transaction([
       { sql: "update connections set revision = revision where id = ?", values: [id] },
+      // Serialize cancellation with credential storage, including on PostgreSQL.
+      {
+        sql: "update connection_requests set phase = phase where id = ? and phase = 'processing'",
+        values: [pending.connectionRequestId],
+      },
       queueSaasConnections(`id = ? and revision = ? and ${active}`, [
         id,
         pending.target?.revision ?? "",
@@ -207,14 +228,15 @@ export class ConnectionRequestStore {
         values: [id, now.getTime(), pending.connectionRequestId, id, revision],
       },
     ]);
-    return results[2].length ? id : undefined;
+    return results[3].length ? id : undefined;
   }
 
   private retireRequests(owner: string, service: string, now: number): RequestStatement[] {
     const expired = "expires_at <= ?";
-    // Microsoft broker requests belong to separate Nexo members behind one admin bearer.
+    // Nexo members share the same admin bearer for these local sign-ins.
     // The backend serializes/replaces requests per member, so one member cannot retire another.
-    const superseded = "owner = ? and service = ? and service <> 'microsoft365' and phase = 'pending'";
+    const superseded = `owner = ? and service = ? and phase = 'pending' and service <> 'microsoft365'
+      and (kind <> 'local' or service not in ('googleworkspace','gmail','googlecalendar','googledrive','one_drive'))`;
     return [
       queueSaasRequests(expired, [new Date(now - 86_400_000).toISOString()]),
       queueSaasRequests(superseded, [owner, service]),

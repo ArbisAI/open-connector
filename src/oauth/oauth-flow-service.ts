@@ -192,13 +192,17 @@ export class OAuthFlowService {
     return this.requests.get(id, owner);
   }
 
+  async cancelConnectionRequest(id: string, owner: string, service: string): Promise<ConnectionRequest | undefined> {
+    return this.requests.cancelLocal(id, owner, service);
+  }
+
   async rejectAuthorization(state: string, denied: boolean): Promise<string | undefined> {
     const pending = await this.requests.claim(state);
     if (!pending) return undefined;
     // Keep the legacy callback code for other providers.
     const reportsDenial = [
       "microsoft365",
-      "onedrive",
+      "one_drive",
       "googleworkspace",
       "gmail",
       "googlecalendar",

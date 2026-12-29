@@ -284,7 +284,7 @@ describe("OAuthFlowService", () => {
     });
   });
 
-  it.each(["googleworkspace", "gmail", "googlecalendar", "googledrive", "onedrive"])(
+  it.each(["googleworkspace", "gmail", "googlecalendar", "googledrive", "one_drive"])(
     "distinguishes denied permissions from provider failure for %s",
     async (service) => {
       const services = createServices([{ ...oauthProvider, service }]);
@@ -293,6 +293,13 @@ describe("OAuthFlowService", () => {
         clientId: "test",
         clientSecret: "secret",
         extra: { tenant: "default" },
+      });
+      // Two members behind the same admin bearer can start independently.
+      const first = await services.flow.startConnectionRequest({ service, owner: "test" });
+      const second = await services.flow.startConnectionRequest({ service, owner: "test" });
+      await services.flow.cancelConnectionRequest(second.connectionRequestId, "test", service);
+      expect(await services.flow.getConnectionRequest(first.connectionRequestId, "test")).toMatchObject({
+        status: "initiated",
       });
       for (const denied of [true, false]) {
         const request = await services.flow.startConnectionRequest({ service, owner: "test" });
