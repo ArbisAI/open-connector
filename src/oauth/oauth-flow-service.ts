@@ -203,6 +203,7 @@ export class OAuthFlowService {
     const reportsDenial = [
       "microsoft365",
       "one_drive",
+      "mercadopago",
       "googleworkspace",
       "gmail",
       "googlecalendar",

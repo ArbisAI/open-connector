@@ -236,7 +236,7 @@ export class ConnectionRequestStore {
     // Nexo members share the same admin bearer for these local sign-ins.
     // The backend serializes/replaces requests per member, so one member cannot retire another.
     const superseded = `owner = ? and service = ? and phase = 'pending' and service <> 'microsoft365'
-      and (kind <> 'local' or service not in ('googleworkspace','gmail','googlecalendar','googledrive','one_drive'))`;
+      and (kind <> 'local' or service not in ('googleworkspace','gmail','googlecalendar','googledrive','one_drive','mercadopago'))`;
     return [
       queueSaasRequests(expired, [new Date(now - 86_400_000).toISOString()]),
       queueSaasRequests(superseded, [owner, service]),

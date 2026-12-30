@@ -284,7 +284,7 @@ describe("OAuthFlowService", () => {
     });
   });
 
-  it.each(["googleworkspace", "gmail", "googlecalendar", "googledrive", "one_drive"])(
+  it.each(["googleworkspace", "gmail", "googlecalendar", "googledrive", "one_drive", "mercadopago"])(
     "distinguishes denied permissions from provider failure for %s",
     async (service) => {
       const services = createServices([{ ...oauthProvider, service }]);
