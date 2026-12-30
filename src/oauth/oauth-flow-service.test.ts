@@ -15,6 +15,7 @@ import type { ProviderOAuthRuntime } from "./oauth-token.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCatalogStore } from "../catalog-store.ts";
 import { ConnectionService } from "../connection-service.ts";
+import { provider as microsoftProvider } from "../providers/microsoft365/definition.ts";
 import { provider as slackProvider } from "../providers/slack/definition.ts";
 import { provider as slackbotProvider } from "../providers/slackbot/definition.ts";
 import { provider as tencentDocsProvider } from "../providers/tencent_docs/definition.ts";
@@ -282,6 +283,45 @@ describe("OAuthFlowService", () => {
       connectionName: "work",
     });
   });
+
+  it.each(["common", "organizations", "example.org", "consumers"])(
+    "scopes Microsoft work sign-in with %s configured",
+    async (tenant) => {
+      const services = createServices([microsoftProvider]);
+      const service = "microsoft365";
+      await services.clientConfigs.upsertConfig({
+        service,
+        clientId: "test",
+        clientSecret: "secret",
+        extra: { tenant },
+      });
+      const start = () =>
+        services.flow.startConnectionRequest({
+          service,
+          owner: "test",
+          extra: { tenant: "organizations" },
+          returnUri: "https://example.org/connections",
+        });
+      if (tenant === "consumers") {
+        await expect(start()).rejects.toMatchObject({ code: "oauth_client_config_required" });
+        return;
+      }
+      for (const denied of [true, false]) {
+        const result = await start();
+        const url = new URL(result.authorizationUrl);
+        expect(url.pathname).toBe("/" + (tenant === "common" ? "organizations" : tenant) + "/oauth2/v2.0/authorize");
+        expect(url.searchParams.get("prompt")).toBe("select_account");
+        const redirect = await services.flow.rejectAuthorization(result.stateHandle, denied);
+        expect(new URL(redirect!).origin).toBe("https://example.org");
+        expect(await services.flow.getConnectionRequest(result.connectionRequestId, "test")).toMatchObject({
+          status: "failed",
+          errorCode: denied ? "access_denied" : "provider_error",
+        });
+        expect(await services.flow.rejectAuthorization(result.stateHandle, true)).toBeUndefined();
+      }
+      expect((await services.clientConfigs.getConfig(service))?.extra.tenant).toBe(tenant);
+    },
+  );
 
   it.each(["authorization", "connection request"])("preserves Tencent Docs scope=all for %s", async (entry) => {
     const services = createServices([{ ...tencentDocsProvider, actions: [] }]);

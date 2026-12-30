@@ -1504,12 +1504,19 @@ export class ConnectServer {
       hasCode: Boolean(code),
     };
     this.options.logger?.info(logContext, "oauth callback received");
+    const browser = context.req.header("accept")?.includes("text/html");
+    const unavailable = () =>
+      context.html(
+        '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in</title><p>This sign-in link is no longer available. Return to the app to check your connection.</p><p lang="es">Este enlace de inicio de sesión ya no está disponible. Vuelve a la aplicación para revisar tu conexión.</p>',
+        400,
+      );
     const providerError = context.req.query("error");
     if (providerError) {
       const returnUri = state
         ? await this.options.oauthFlow.rejectAuthorization(state, providerError === "access_denied")
         : undefined;
       if (returnUri) return context.redirect(returnUri);
+      if (browser) return unavailable();
       const providerErrorDescription = context.req.query("error_description");
       this.options.logger?.warn(
         {
@@ -1528,7 +1535,9 @@ export class ConnectServer {
       );
     }
     if (!state || !code) {
-      if (state) await this.options.oauthFlow.rejectAuthorization(state, false);
+      const returnUri = state ? await this.options.oauthFlow.rejectAuthorization(state, false) : undefined;
+      if (returnUri) return context.redirect(returnUri);
+      if (browser) return unavailable();
       this.options.logger?.warn(
         {
           ...logContext,
@@ -1559,6 +1568,7 @@ export class ConnectServer {
     } catch (error) {
       if (error instanceof OAuthCallbackError && error.returnUri) return context.redirect(error.returnUri);
       if (error instanceof OAuthFlowError || error instanceof ConnectionError) {
+        if (browser && error.code === "invalid_oauth_state") return unavailable();
         const cancelled = error instanceof ConnectionError && error.code === "connection_cancelled";
         this.options.logger?.[cancelled ? "info" : "warn"](
           {
