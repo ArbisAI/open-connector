@@ -45,7 +45,7 @@
     "iconv-lite": "^0.7.3",
     "imapflow": "^1.7.8",
     "jose": "^6.2.3",
-    "mailparser": "^3.9.28",
+    "mailparser": "^3.15.17",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-to-markdown": "^2.1.2",
