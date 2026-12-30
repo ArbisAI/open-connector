@@ -576,3 +576,51 @@ it.each([
   expect(scopes.sort()).toEqual([...authorizationOptionIds].sort());
   expect(scopes).not.toContain("https://www.googleapis.com/auth/gmail.modify");
 });
+
+describe("cancel a local sign-in", () => {
+  const auth = { adminToken: "management-test-token", runtimeToken: "runtime-test-token" };
+  it("requires an administrator, matches the service and allows an immediate retry", async () => {
+    const { call, start } = await setup(undefined, auth);
+    const first = await start();
+    const url = `/v1/connection-requests/${first.connectionRequestId}/cancel`;
+    expect((await call(url, { service: "example" }, auth.runtimeToken)).status).toBe(401);
+    expect((await call(url, { service: "another" })).status).toBe(404);
+    for (let i = 0; i < 2; i++) {
+      const response = await call(url, { service: "example" });
+      expect(response.status).toBe(200);
+      expect((await response.json()).data).toMatchObject({
+        status: "failed",
+        errorCode: "request_cancelled",
+        appId: null,
+      });
+    }
+    const second = await start();
+    await call(url, { service: "example" });
+    expect((await call(`/oauth/callback?state=${first.stateHandle}&code=old`)).status).toBe(400);
+    expect((await call(`/oauth/callback?state=${second.stateHandle}&code=new`)).status).toBe(200);
+    const done = await call(`/v1/connection-requests/${second.connectionRequestId}/cancel`, { service: "example" });
+    expect((await done.json()).data).toMatchObject({ status: "connected", appId: expect.any(String) });
+  });
+  it("cannot store a late credential when cancellation wins during the callback", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { call, start } = await setup(async () => {
+      started.resolve();
+      await release.promise;
+      return { accessToken: "test", tokenType: "Bearer", metadata: {} };
+    }, auth);
+    const first = await start();
+    const callback = call(`/oauth/callback?state=${first.stateHandle}&code=late`);
+    await started.promise;
+    const url = `/v1/connection-requests/${first.connectionRequestId}`;
+    const cancelled = await call(url + "/cancel", { service: "example" });
+    release.resolve();
+    await callback;
+    expect(cancelled.status).toBe(200);
+    expect((await (await call(url)).json()).data).toMatchObject({
+      status: "failed",
+      errorCode: "request_cancelled",
+      appId: null,
+    });
+  });
+});

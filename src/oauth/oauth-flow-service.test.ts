@@ -284,6 +284,34 @@ describe("OAuthFlowService", () => {
     });
   });
 
+  it.each(["googleworkspace", "gmail", "googlecalendar", "googledrive", "one_drive", "mercadopago"])(
+    "distinguishes denied permissions from provider failure for %s",
+    async (service) => {
+      const services = createServices([{ ...oauthProvider, service }]);
+      await services.clientConfigs.upsertConfig({
+        service,
+        clientId: "test",
+        clientSecret: "secret",
+        extra: { tenant: "default" },
+      });
+      // Two members behind the same admin bearer can start independently.
+      const first = await services.flow.startConnectionRequest({ service, owner: "test" });
+      const second = await services.flow.startConnectionRequest({ service, owner: "test" });
+      await services.flow.cancelConnectionRequest(second.connectionRequestId, "test", service);
+      expect(await services.flow.getConnectionRequest(first.connectionRequestId, "test")).toMatchObject({
+        status: "initiated",
+      });
+      for (const denied of [true, false]) {
+        const request = await services.flow.startConnectionRequest({ service, owner: "test" });
+        await services.flow.rejectAuthorization(request.stateHandle, denied);
+        expect(await services.flow.getConnectionRequest(request.connectionRequestId, "test")).toMatchObject({
+          status: "failed",
+          errorCode: denied ? "access_denied" : "provider_error",
+        });
+      }
+    },
+  );
+
   it.each(["common", "organizations", "example.org", "consumers"])(
     "scopes Microsoft work sign-in with %s configured",
     async (tenant) => {
