@@ -83,6 +83,24 @@ export function createConnectionRoutes({ connections, oauthFlow, saasOAuth }: Co
     await connections.disconnectForCompany(context.req.param("appId"), body.revoke === true);
     return writeRuntimeSuccess(context, null);
   });
+  app.post("/connection-requests/:connectionRequestId/cancel", async (context) => {
+    if (!hasAdminBearer(context))
+      return writeRuntimeFailure(context, {
+        status: 403,
+        errorCode: "forbidden",
+        message: "An administrator bearer is required.",
+      });
+    const { service } = await readJsonBody(context);
+    if (typeof service !== "string" || !service) throw new HttpRequestError("invalid_input", "A service is required.");
+    const result = await oauthFlow.cancelConnectionRequest(context.req.param("connectionRequestId"), owner, service);
+    if (!result)
+      return writeRuntimeFailure(context, {
+        status: 404,
+        errorCode: "connection_request_not_found",
+        message: "Connection request not found.",
+      });
+    return writeRuntimeSuccess(context, result);
+  });
   app.get("/connection-requests/:connectionRequestId", async (context) => {
     const id = context.req.param("connectionRequestId");
     const request =

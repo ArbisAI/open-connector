@@ -7,6 +7,8 @@ import type { OAuthProviderContext } from "../provider-runtime.ts";
 import { randomUUID } from "node:crypto";
 import { requiredRawString, requiredString } from "../../core/cast.ts";
 import { storeResponseInTransit } from "../../core/request.ts";
+import { googleProfile } from "../../oauth/google-profile.ts";
+import { googleIdentityScopes } from "../googleads/scopes.ts";
 import {
   defineProviderProxy,
   providerProxyEndpointPrefixes,
@@ -251,6 +253,11 @@ export const executors: ProviderExecutors = defineGoogleProviderExecutors(servic
 
 export const credentialValidators: CredentialValidators = {
   async oauth2(input, { fetcher, signal }) {
+    // A grant that includes Google identity proves the account the same way Gmail and
+    // Calendar do (verified subject, hosted domain, reported scopes). No file is read.
+    if (grantsGoogleIdentity(input.metadata.scope)) {
+      return { profile: await googleProfile(input, { fetcher, signal }) };
+    }
     const profile = await googleJsonRequest<{
       user?: { emailAddress?: string; displayName?: string };
     }>(`${driveApiBaseUrl}/about`, {
@@ -274,6 +281,10 @@ export const credentialValidators: CredentialValidators = {
   },
   customCredential: googleServiceAccountValidator(service, googledriveOAuthScopes),
 };
+
+function grantsGoogleIdentity(scope: unknown): boolean {
+  return typeof scope === "string" && scope.split(/\s+/).some((granted) => googleIdentityScopes.includes(granted));
+}
 
 async function createDrive(input: Record<string, unknown>, accessToken: string, fetcher: typeof fetch) {
   const payload = await googleJsonRequest<Record<string, unknown>>(`${driveApiBaseUrl}/drives`, {

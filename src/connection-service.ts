@@ -151,9 +151,15 @@ export interface IConnectionStore {
   set(service: string, connectionName: string, credential: ResolvedCredential): Promise<StoredLocalConnection>;
   updateCredential(input: StoredLocalConnection, refresh?: boolean): Promise<boolean>;
   delete(service: string, connectionName: string): Promise<void>;
+  /** Cleanup may remove only the original credential revision, never a reconnect. */
+  deleteExact?(connection: StoredConnection): Promise<boolean>;
   list(): Promise<StoredConnection[]>;
   /** One row by id. Optional so lightweight stores can fall back to list(). */
   getById?(id: string): Promise<StoredConnection | undefined>;
+  /** Credentials detached from execution, retained only for provider revocation. */
+  getPendingRevocation?(id: string): Promise<StoredLocalConnection | undefined>;
+  stageRevocation?(connection: StoredLocalConnection): Promise<boolean>;
+  completeRevocation?(id: string): Promise<void>;
 }
 
 interface ApiKeyCredentialValidationInput {
@@ -606,16 +612,32 @@ export class ConnectionService {
 
   /** Company access has already been denied by the authority. Keep failed revocations retryable. */
   async disconnectForCompany(appId: string, revoke: boolean): Promise<void> {
-    const stored = await this.getStoredConnection(appId);
-    // Delete first. A store that refuses an active Trigger subscription must leave the grant intact.
-    await this.store.delete(stored.service, stored.connectionName);
-    if (!revoke) return;
+    const pending = await this.store.getPendingRevocation?.(appId);
+    const stored = pending ?? (await this.getStoredConnection(appId));
+    if (!pending && (!revoke || stored.source === "saas" || stored.credential.authType !== "oauth2")) {
+      if (!this.store.deleteExact || !(await this.store.deleteExact(stored)))
+        throw new ConnectionError("connection_changed", "The connection changed or still has active subscriptions.");
+      return;
+    }
+    if (!this.store.stageRevocation || !this.store.completeRevocation || !this.store.getPendingRevocation)
+      throw new ConnectionError(
+        "oauth_token_revocation_failed",
+        "This store cannot safely retain pending revocations.",
+      );
+    if (stored.source === "saas") throw new ConnectionError("unsupported_auth_type", "Local revocation required.");
+    if (!pending && !(await this.store.stageRevocation(stored)))
+      throw new ConnectionError("connection_changed", "The connection changed or still has active subscriptions.");
+    if (!revoke) {
+      await this.store.completeRevocation(appId);
+      return;
+    }
     const outcome = await this.revokeDeletedCredential(stored.service, stored.connectionName, stored);
     if (outcome === "failed")
       throw new ConnectionError(
         "oauth_token_revocation_failed",
         "Provider revocation could not be confirmed. Retry cleanup.",
       );
+    await this.store.completeRevocation(appId);
   }
 
   async disconnect(

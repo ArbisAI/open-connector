@@ -61,7 +61,7 @@ describe("OAuthCredentialRefreshService", () => {
     ).rejects.toMatchObject({ code: expected });
   });
 
-  describe.each(["gmail", "googlecalendar", "googleworkspace"])("%s granted permissions", (service) => {
+  describe.each(["gmail", "googlecalendar", "googledrive", "googleworkspace"])("%s granted permissions", (service) => {
     const read = "https://www.googleapis.com/auth/calendar.readonly";
     const write = "https://www.googleapis.com/auth/calendar.events";
     const owned = "https://www.googleapis.com/auth/calendar.events.owned";

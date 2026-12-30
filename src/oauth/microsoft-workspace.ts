@@ -59,6 +59,9 @@ export async function materializeMicrosoftAccount(
   if (!response.ok) {
     if (response.status >= 500 || response.status === 429)
       throw new ProviderRequestError(503, "Microsoft mailbox validation is temporarily unavailable. Retry connecting.");
+    const detail = (await response.json().catch(() => null)) as { error?: { code?: string } } | null;
+    if (detail?.error?.code === "MailboxNotEnabledForRESTAPI")
+      throw new ConnectionError("microsoft_mailbox_inactive", "This mailbox is unavailable to Outlook apps.");
     throw new ConnectionError(
       "microsoft_mailbox_unavailable",
       "Microsoft could not confirm mailbox access. Use an account with an active Outlook mailbox and the required permissions.",

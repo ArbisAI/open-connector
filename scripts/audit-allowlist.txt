@@ -1,0 +1,2 @@
+# Packages currently high or critical in the production audit.
+# No exceptions: update dependencies when a new advisory fails the gate.

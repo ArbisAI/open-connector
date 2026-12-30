@@ -4,14 +4,18 @@ import type { PollDefinition } from "../../triggers/common/poll.ts";
 import type { ProviderActionHandlers } from "../provider-runtime.ts";
 import type { OAuthProviderContext } from "../provider-runtime.ts";
 
-import { compactObject, requiredRecord } from "../../core/cast.ts";
+import { base64Bytes, looseArray, compactObject, requiredRecord } from "../../core/cast.ts";
 import { microsoftProfile } from "../../oauth/microsoft-profile.ts";
 import {
   defineOAuthProviderExecutors,
+  defineProviderExecutors,
+  requireOAuthCredential,
   defineProviderProxy,
   providerInputError,
+  requiredInputString,
   ProviderRequestError,
 } from "../provider-runtime.ts";
+import { attachmentTransport } from "./attachment-transport.ts";
 import { microsoftGraphJson, microsoftGraphRequest } from "./microsoft-graph.ts";
 import { outlookMessageReceived } from "./trigger-on-message-received.ts";
 
@@ -39,7 +43,7 @@ interface OutlookRequestInput {
   body?: unknown;
 }
 
-const outlookActionHandlers: ProviderActionHandlers<"outlook", OutlookActionHandler> = {
+const outlookActionHandlers: Omit<ProviderActionHandlers<"outlook", OutlookActionHandler>, "send_email"> = {
   get_profile(_input, deps) {
     return getProfile(deps);
   },
@@ -61,9 +65,7 @@ const outlookActionHandlers: ProviderActionHandlers<"outlook", OutlookActionHand
   send_draft(input, deps) {
     return sendDraft(input, deps);
   },
-  send_email(input, deps) {
-    return sendEmail(input, deps);
-  },
+
   reply_email(input, deps) {
     return replyEmail(input, deps);
   },
@@ -75,7 +77,20 @@ const outlookActionHandlers: ProviderActionHandlers<"outlook", OutlookActionHand
   },
 };
 
-export const executors: ProviderExecutors = defineOAuthProviderExecutors("outlook", outlookActionHandlers);
+// Snapshot one logical mail operation. Its guarded transport expands the reviewed
+// attachment hashes only after approval, never during preview.
+export const executors: ProviderExecutors = {
+  ...defineOAuthProviderExecutors("outlook", outlookActionHandlers),
+  ...defineProviderExecutors<{ fetcher: typeof fetch; accessToken: string; body: unknown; signal?: AbortSignal }>({
+    service: "outlook",
+    handlers: { send_email: (_input, context) => sendEmail(context) },
+    async createContext(context, fetcher, input) {
+      const credential = await requireOAuthCredential(context, "outlook");
+      const message = buildMessageWritePayload(input, { requireSubject: true, requireBody: true });
+      return attachmentTransport(message, input.saveToSentItems !== false, credential, fetcher, context.signal);
+    },
+  }),
+};
 
 export const credentialValidators: CredentialValidators = {
   async oauth2(input, options) {
@@ -311,17 +326,10 @@ async function sendDraft(input: Record<string, unknown>, { accessToken, fetcher 
   return { success: true };
 }
 
-async function sendEmail(input: Record<string, unknown>, { accessToken, fetcher }: OutlookRuntimeDeps) {
-  const body = compactObject({
-    message: buildMessageWritePayload(input, {
-      requireSubject: true,
-      requireBody: true,
-    }),
-    saveToSentItems: input.saveToSentItems === false ? false : undefined,
-  });
-
+async function sendEmail({ accessToken, fetcher, signal, body }: OutlookRuntimeDeps & { body: unknown }) {
   await outlookRequest("me/sendMail", {
     accessToken,
+    signal,
     fetcher,
     method: "POST",
     body,
@@ -389,6 +397,7 @@ function buildMessageWritePayload(
               content: requiredString(input.body, "body"),
             }
           : undefined,
+    attachments: input.attachments === undefined ? undefined : messageAttachments(input.attachments),
     toRecipients: normalizeRecipients(input.toRecipients),
     ccRecipients: normalizeRecipients(input.ccRecipients),
     bccRecipients: normalizeRecipients(input.bccRecipients),
@@ -398,6 +407,23 @@ function buildMessageWritePayload(
   });
 
   return payload;
+}
+
+function messageAttachments(value: unknown) {
+  let total = 0;
+  return looseArray(value).map((item) => {
+    const file = requiredRecord(item, "attachment", providerInputError);
+    const contentBytes = requiredInputString(file.contentBase64, "contentBase64");
+    total += base64Bytes(contentBytes, "contentBase64", providerInputError).byteLength;
+    if (total > 10 * 1024 * 1024 || (total >= 3_000_000 && looseArray(value).length !== 1))
+      throw providerInputError("Use one attachment up to 10 MiB or multiple attachments under 3 MB total.");
+    return {
+      "@odata.type": "#microsoft.graph.fileAttachment",
+      name: requiredInputString(file.filename, "filename"),
+      contentType: requiredInputString(file.mimeType, "mimeType"),
+      contentBytes,
+    };
+  });
 }
 
 function buildReplyMessagePayload(input: Record<string, unknown>) {

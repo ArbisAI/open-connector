@@ -264,6 +264,26 @@ describe("Google Drive files.list sharing capability", () => {
   });
 });
 
+describe("Google Drive user authorization options", () => {
+  const auth = provider.auth.find((entry) => entry.type === "oauth2");
+  const options = auth?.type === "oauth2" ? (auth.authorizationOptions ?? []) : [];
+
+  it("offers identity and read-only Drive by default and full Drive only by name", () => {
+    expect(options.filter((option) => option.defaultSelected).map((option) => option.id)).toEqual([
+      "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.metadata.readonly",
+      "openid",
+      "email",
+      "profile",
+    ]);
+    expect(options.find((option) => option.id === "https://www.googleapis.com/auth/drive")).toMatchObject({
+      defaultSelected: false,
+      required: false,
+    });
+    expect(options.every((option) => !option.required)).toBe(true);
+  });
+});
+
 describe("Google Drive OAuth credential validation", () => {
   it("requests only the About user field and uses its email address as the account id", async () => {
     const requests: CapturedRequest[] = [];
@@ -285,6 +305,42 @@ describe("Google Drive OAuth credential validation", () => {
     expect(requests[0]?.url.pathname).toBe("/drive/v3/about");
     expect(Object.fromEntries(requests[0]!.url.searchParams)).toEqual({ fields: "user" });
     expect(requests[0]?.authorization).toBe("Bearer drive-access-token");
+  });
+
+  it("proves the Google account through userinfo when the grant includes identity", async () => {
+    const requests: string[] = [];
+    const scope = "openid email profile https://www.googleapis.com/auth/drive.readonly";
+
+    const result = await credentialValidators.oauth2!(
+      { ...oauthCredential, metadata: { scope } },
+      {
+        fetcher: async (input) => {
+          requests.push(String(input));
+          return Response.json({ sub: "google-123", email: "Owner@Acme.test", email_verified: true, hd: "acme.test" });
+        },
+      },
+    );
+
+    expect(result).toMatchObject({
+      profile: {
+        accountId: "owner@acme.test",
+        googleSubject: "google-123",
+        hostedDomain: "acme.test",
+        emailVerified: true,
+        grantedScopes: scope.split(" "),
+      },
+    });
+    // Identity only: no Drive file or About request.
+    expect(requests).toEqual(["https://openidconnect.googleapis.com/v1/userinfo"]);
+  });
+
+  it("rejects an identity grant whose Google email is not verified", async () => {
+    await expect(
+      credentialValidators.oauth2!(
+        { ...oauthCredential, metadata: { scope: "openid email https://www.googleapis.com/auth/drive.readonly" } },
+        { fetcher: async () => Response.json({ sub: "google-123", email: "owner@acme.test", email_verified: false }) },
+      ),
+    ).rejects.toThrow("verified Google email");
   });
 
   it("falls back to the generic account id when the About user has no email address", async () => {

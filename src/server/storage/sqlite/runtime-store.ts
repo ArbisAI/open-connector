@@ -163,6 +163,15 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
           })),
       );
       const connections = await readRotatedConnectionSecrets(this.database, this.secretCodec, nextSecretCodec);
+      const revocations = await Promise.all(
+        this.database
+          .prepare("select id, value from connection_revocations")
+          .all()
+          .map(async (row) => ({
+            id: readString(row, "id"),
+            value: await nextSecretCodec.encode(await this.secretCodec.decode(readString(row, "value"))),
+          })),
+      );
       const oauthConfigs = await readRotatedServiceSecrets(
         this.database,
         this.secretCodec,
@@ -203,6 +212,8 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
       for (const record of triggerSecrets)
         this.database.prepare("update trigger_subscriptions set value = ? where id = ?").run(record.value, record.id);
       writeRotatedConnectionSecrets(this.database, connections);
+      for (const row of revocations)
+        this.database.prepare("update connection_revocations set value = ? where id = ?").run(row.value, row.id);
       writeRotatedServiceSecrets(this.database, "oauth_client_configs", oauthConfigs);
       writeRotatedStateSecrets(this.database, oauthStates);
       for (const request of requestSecrets)
@@ -230,6 +241,7 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
       delete from managed_project;
       delete from trigger_subscriptions;
       delete from connections;
+      delete from connection_revocations;
       delete from oauth_client_configs;
       delete from oauth_states;
       delete from connection_requests;

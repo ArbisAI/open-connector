@@ -138,21 +138,22 @@ export class OAuthClientConfigService {
         requestedScopes: this.getOAuthDefinition(service).scopes,
       });
     }
-    if (service !== "googleworkspace") return undefined;
+    const narrowGoogleScopes: Record<string, string[]> = {
+      googleworkspace: [
+        "openid",
+        "email",
+        "profile",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/calendar.readonly",
+      ],
+      // Same Google sign-in as Gmail and Calendar; read-only unless a caller names more.
+      googledrive: ["openid", "email", "profile", "https://www.googleapis.com/auth/drive.readonly"],
+    };
+    const requestedScopes = narrowGoogleScopes[service];
+    if (!requestedScopes) return undefined;
     // Reuse the existing Google app, with a narrow default; never alter its Gmail configuration.
     const gmail = normalizeStoredOAuthClientConfig(await this.store.get("gmail"));
-    return gmail
-      ? this.normalizeConfig(service, {
-          ...gmail,
-          requestedScopes: [
-            "openid",
-            "email",
-            "profile",
-            "https://www.googleapis.com/auth/gmail.readonly",
-            "https://www.googleapis.com/auth/calendar.readonly",
-          ],
-        })
-      : undefined;
+    return gmail ? this.normalizeConfig(service, { ...gmail, requestedScopes }) : undefined;
   }
 
   async upsertConfig(input: OAuthClientConfigInput & { service: string }): Promise<OAuthClientConfigSummary> {

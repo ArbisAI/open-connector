@@ -15,6 +15,7 @@ import type { ProviderOAuthRuntime } from "./oauth-token.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCatalogStore } from "../catalog-store.ts";
 import { ConnectionService } from "../connection-service.ts";
+import { provider as microsoftProvider } from "../providers/microsoft365/definition.ts";
 import { provider as slackProvider } from "../providers/slack/definition.ts";
 import { provider as slackbotProvider } from "../providers/slackbot/definition.ts";
 import { provider as tencentDocsProvider } from "../providers/tencent_docs/definition.ts";
@@ -282,6 +283,73 @@ describe("OAuthFlowService", () => {
       connectionName: "work",
     });
   });
+
+  it.each(["googleworkspace", "gmail", "googlecalendar", "googledrive", "one_drive", "mercadopago"])(
+    "distinguishes denied permissions from provider failure for %s",
+    async (service) => {
+      const services = createServices([{ ...oauthProvider, service }]);
+      await services.clientConfigs.upsertConfig({
+        service,
+        clientId: "test",
+        clientSecret: "secret",
+        extra: { tenant: "default" },
+      });
+      // Two members behind the same admin bearer can start independently.
+      const first = await services.flow.startConnectionRequest({ service, owner: "test" });
+      const second = await services.flow.startConnectionRequest({ service, owner: "test" });
+      await services.flow.cancelConnectionRequest(second.connectionRequestId, "test", service);
+      expect(await services.flow.getConnectionRequest(first.connectionRequestId, "test")).toMatchObject({
+        status: "initiated",
+      });
+      for (const denied of [true, false]) {
+        const request = await services.flow.startConnectionRequest({ service, owner: "test" });
+        await services.flow.rejectAuthorization(request.stateHandle, denied);
+        expect(await services.flow.getConnectionRequest(request.connectionRequestId, "test")).toMatchObject({
+          status: "failed",
+          errorCode: denied ? "access_denied" : "provider_error",
+        });
+      }
+    },
+  );
+
+  it.each(["common", "organizations", "example.org", "consumers"])(
+    "scopes Microsoft work sign-in with %s configured",
+    async (tenant) => {
+      const services = createServices([microsoftProvider]);
+      const service = "microsoft365";
+      await services.clientConfigs.upsertConfig({
+        service,
+        clientId: "test",
+        clientSecret: "secret",
+        extra: { tenant },
+      });
+      const start = () =>
+        services.flow.startConnectionRequest({
+          service,
+          owner: "test",
+          extra: { tenant: "organizations" },
+          returnUri: "https://example.org/connections",
+        });
+      if (tenant === "consumers") {
+        await expect(start()).rejects.toMatchObject({ code: "oauth_client_config_required" });
+        return;
+      }
+      for (const denied of [true, false]) {
+        const result = await start();
+        const url = new URL(result.authorizationUrl);
+        expect(url.pathname).toBe("/" + (tenant === "common" ? "organizations" : tenant) + "/oauth2/v2.0/authorize");
+        expect(url.searchParams.get("prompt")).toBe("select_account");
+        const redirect = await services.flow.rejectAuthorization(result.stateHandle, denied);
+        expect(new URL(redirect!).origin).toBe("https://example.org");
+        expect(await services.flow.getConnectionRequest(result.connectionRequestId, "test")).toMatchObject({
+          status: "failed",
+          errorCode: denied ? "access_denied" : "provider_error",
+        });
+        expect(await services.flow.rejectAuthorization(result.stateHandle, true)).toBeUndefined();
+      }
+      expect((await services.clientConfigs.getConfig(service))?.extra.tenant).toBe(tenant);
+    },
+  );
 
   it.each(["authorization", "connection request"])("preserves Tencent Docs scope=all for %s", async (entry) => {
     const services = createServices([{ ...tencentDocsProvider, actions: [] }]);
@@ -1170,6 +1238,8 @@ describe("OAuthFlowService", () => {
   });
 
   it("stores the token returned by a provider OAuth runtime", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
     let callbackParameters: Record<string, string> | undefined;
     const services = createServices([oauthProvider], {
       oauthRuntime: {

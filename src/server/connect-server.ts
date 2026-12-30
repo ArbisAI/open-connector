@@ -75,6 +75,7 @@ import {
   writeRuntimeActionHttpResult,
   writeRuntimeFailure,
   writeRuntimeSuccess,
+  writeRuntimeAudio,
 } from "./api/runtime-api.ts";
 import { renderSaasCompletionPage } from "./api/saas-completion-page.ts";
 import { TransitFileError } from "./files/transit-file-store.ts";
@@ -168,6 +169,7 @@ export class ConnectServer {
   private readonly actionSearch: ActionSearchIndexProvider;
   private readonly actionPolicy: ActionPolicyService;
   private readonly proxyRunner: ProxyRunner;
+  private activeAudioRequests = 0;
   private readonly policySnapshots = new WeakMap<Request, Promise<ActionPolicySnapshot>>();
 
   constructor(options: IConnectServerOptions) {
@@ -270,6 +272,8 @@ export class ConnectServer {
     app.get("/v1/apps/services/:service", (context) =>
       this.listRuntimeAppsByService(context, context.req.param("service")),
     );
+    app.post("/v1/media/whatsapp/audio", (context) => this.downloadRuntimeWhatsAppAudio(context));
+    app.post("/v1/media/whatsapp/file", (context) => this.downloadRuntimeWhatsAppAudio(context, "file"));
     app.post("/v1/proxy/:service", (context) => this.createRuntimeProxyRequest(context, context.req.param("service")));
 
     app.get("/openapi.json", async (context) => {
@@ -1029,6 +1033,82 @@ export class ConnectServer {
     }
   }
 
+  /** A voice note (`audio`), or a photo or PDF (`file`, with `kind` image or document). */
+  private async downloadRuntimeWhatsAppAudio(context: Context, route: "audio" | "file" = "audio"): Promise<Response> {
+    if (this.activeAudioRequests >= 4)
+      return writeRuntimeFailure(context, {
+        status: 429,
+        errorCode: "rate_limited",
+        message: "Media downloads are busy. Try again shortly.",
+      });
+    this.activeAudioRequests++;
+    try {
+      const body = await readJsonBody(context);
+      const connectionId = optionalString(context.req.header("x-oo-connector-app-id"));
+      if (!connectionId)
+        return writeRuntimeFailure(context, {
+          status: 400,
+          errorCode: "invalid_input",
+          message: "An explicit WhatsApp connection is required.",
+        });
+      const mediaId = optionalString(body.media_id);
+      const phoneNumberId = optionalString(body.phone_number_id);
+      if (!mediaId || !/^\d{1,128}$/.test(mediaId) || !phoneNumberId || !/^\d{1,128}$/.test(phoneNumberId)) {
+        return writeRuntimeFailure(context, {
+          status: 400,
+          errorCode: "invalid_input",
+          message: "A media ID and receiving phone number ID are required.",
+        });
+      }
+      const kind = route === "file" ? optionalString(body.kind) : undefined;
+      if (route === "file" && kind !== "image" && kind !== "document")
+        return writeRuntimeFailure(context, {
+          status: 400,
+          errorCode: "invalid_input",
+          message: "kind must be image or document.",
+        });
+      const downloadWhatsAppAudio =
+        route === "file"
+          ? await this.options.providerLoader.loadMediaDownloader?.("whatsapp")
+          : await this.options.providerLoader.loadAudioDownloader?.("whatsapp");
+      if (!downloadWhatsAppAudio)
+        return writeRuntimeFailure(context, {
+          status: 501,
+          errorCode: "proxy_not_supported",
+          message: "WhatsApp media downloads are not available in this runtime.",
+        });
+      const result = await this.proxyRunner.run({
+        service: "whatsapp",
+        input: {
+          method: "GET",
+          endpoint: `/${mediaId}`,
+          query: { phone_number_id: phoneNumberId, ...(kind ? { kind } : {}) },
+        },
+        connectionId,
+        policy: await this.getPolicySnapshot(context),
+        signal: context.req.raw.signal,
+        localExecutor: downloadWhatsAppAudio,
+        // Reading one media file by ID is what get_media_info grants; no open WhatsApp proxy needed.
+        authorizeAs: this.options.catalog.actionsById.get("whatsapp.get_media_info"),
+      });
+      if (!result.ok) return writeRuntimeFailure(context, result);
+      if (!(result.response.data instanceof Uint8Array)) {
+        return writeRuntimeFailure(context, {
+          status: 502,
+          errorCode: "provider_error",
+          message: "Invalid media response.",
+        });
+      }
+      return writeRuntimeAudio(
+        context,
+        result.response.data,
+        result.response.headers["content-type"] ?? "application/octet-stream",
+      );
+    } finally {
+      this.activeAudioRequests--;
+    }
+  }
+
   private async createRuntimeProxyRequest(context: Context, service: string): Promise<Response> {
     let body: Record<string, unknown>;
     try {
@@ -1424,12 +1504,19 @@ export class ConnectServer {
       hasCode: Boolean(code),
     };
     this.options.logger?.info(logContext, "oauth callback received");
+    const browser = context.req.header("accept")?.includes("text/html");
+    const unavailable = () =>
+      context.html(
+        '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in</title><p>This sign-in link is no longer available. Return to the app to check your connection.</p><p lang="es">Este enlace de inicio de sesión ya no está disponible. Vuelve a la aplicación para revisar tu conexión.</p>',
+        400,
+      );
     const providerError = context.req.query("error");
     if (providerError) {
       const returnUri = state
         ? await this.options.oauthFlow.rejectAuthorization(state, providerError === "access_denied")
         : undefined;
       if (returnUri) return context.redirect(returnUri);
+      if (browser) return unavailable();
       const providerErrorDescription = context.req.query("error_description");
       this.options.logger?.warn(
         {
@@ -1448,7 +1535,9 @@ export class ConnectServer {
       );
     }
     if (!state || !code) {
-      if (state) await this.options.oauthFlow.rejectAuthorization(state, false);
+      const returnUri = state ? await this.options.oauthFlow.rejectAuthorization(state, false) : undefined;
+      if (returnUri) return context.redirect(returnUri);
+      if (browser) return unavailable();
       this.options.logger?.warn(
         {
           ...logContext,
@@ -1479,6 +1568,7 @@ export class ConnectServer {
     } catch (error) {
       if (error instanceof OAuthCallbackError && error.returnUri) return context.redirect(error.returnUri);
       if (error instanceof OAuthFlowError || error instanceof ConnectionError) {
+        if (browser && error.code === "invalid_oauth_state") return unavailable();
         const cancelled = error instanceof ConnectionError && error.code === "connection_cancelled";
         this.options.logger?.[cancelled ? "info" : "warn"](
           {

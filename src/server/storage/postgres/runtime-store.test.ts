@@ -8,6 +8,7 @@ import { Client, Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AesGcmSecretCodec } from "../../secrets/secret-codec.ts";
 import { connectionRequestStoreTests } from "../connection-request-store.cases.ts";
+import { connectionRevocationTests } from "../connection-revocation.cases.ts";
 import { retiredUserMappingMigrationSource } from "../migration-retirement.fixtures.ts";
 import { defaultMigrationSource } from "../migration-source.ts";
 import { createNodeRuntimeDatabase, migratePostgresRuntimeDatabase } from "../node-runtime-database.ts";
@@ -195,6 +196,7 @@ describe("PostgreSQL migrations with PGlite", () => {
           { name: "0015_saas_cleanup_runtime.sql" },
           { name: "0016_trigger_policy.sql" },
           { name: "0017_trigger_subscriptions.sql" },
+          { name: "0019_connection_revocations.sql" },
         ],
       });
 
@@ -258,6 +260,7 @@ describe("PostgreSQL migrations with a custom migration source", () => {
           { name: "0015_saas_cleanup_runtime.sql" },
           { name: "0016_trigger_policy.sql" },
           { name: "0017_trigger_subscriptions.sql" },
+          { name: "0019_connection_revocations.sql" },
           { name: "9998_custom.sql" },
         ],
       });
@@ -344,6 +347,7 @@ describe("PostgresRuntimeDatabase with PGlite", () => {
   });
 
   connectionRequestStoreTests(() => database);
+  connectionRevocationTests(() => database);
   triggerStoreTests(() => database);
 
   it("persists connections and OAuth data across database instances", async () => {

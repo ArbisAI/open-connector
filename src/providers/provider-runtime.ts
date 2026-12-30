@@ -216,6 +216,7 @@ export function getProviderActionHandler<THandlers extends object>(
 export type ProviderRuntimeContextFactory<TContext> = (
   context: ExecutionContext,
   fetcher: ProviderFetch,
+  actionInput: Record<string, unknown>,
 ) => Promise<TContext> | TContext;
 
 export interface ProviderExecutorDefinition<TContext> {
@@ -1424,7 +1425,11 @@ export function defineProviderExecutors<TContext>(input: ProviderExecutorDefinit
   for (const [name, handler] of Object.entries(input.handlers)) {
     executors[`${input.service}.${name}`] = async (actionInput, executionContext): Promise<ExecutionResult> => {
       try {
-        const context = await input.createContext(executionContext, egressFetch);
+        const context = await input.createContext(
+          executionContext,
+          egressFetch,
+          actionInput as Record<string, unknown>,
+        );
         const approval = executionContext.approval;
         if (approval && supportsPreparedAction(`${input.service}.${name}`)) {
           if (
